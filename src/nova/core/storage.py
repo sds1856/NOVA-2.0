@@ -64,11 +64,48 @@ def _connect(path: Path | str, busy_timeout_ms: int) -> sqlite3.Connection:
     return conn
 
 
+MAX_BACKUP_NAME_ATTEMPTS = 1000
+
+
+def _backup_index(name: str, stamp: str) -> int:
+    """0 for ``nova-<stamp>-v..``, N for ``nova-<stamp>.NNN-v..``."""
+    rest = name[len(f"nova-{stamp}") :]
+    head = rest.split("-v", 1)[0]
+    return int(head[1:]) if head[1:].isdigit() else 0
+
+
+def _claim_backup_path(backups_dir: Path, version: int) -> Path:
+    """Create a new, empty backup file whose name no other file has, and return it.
+
+    The name is ``nova-<UTC timestamp>-v<version>.db``. Two backups within one clock tick
+    (Windows' clock advances in steps of milliseconds) would get the same name, so the
+    file is created with exclusive creation (``O_CREAT | O_EXCL``): an existing file is
+    never opened, let alone overwritten, and no other thread or process can claim the
+    same name. If the name is taken, ``.001``, ``.002``, ... is added to the timestamp,
+    always above the highest one already used for it (pruning may have freed a lower
+    name). Those names sort after the plain one, so pruning (oldest name first) still
+    removes the oldest backups first.
+    """
+    stamp = _timestamp()
+    used = [_backup_index(p.name, stamp) for p in backups_dir.glob(f"nova-{stamp}*-v*.db")]
+    first = max(used, default=-1) + 1
+    for attempt in range(first, MAX_BACKUP_NAME_ATTEMPTS):
+        tag = stamp if attempt == 0 else f"{stamp}.{attempt:03d}"
+        target = backups_dir / f"nova-{tag}-v{version}.db"
+        try:
+            with target.open("xb"):
+                pass
+        except FileExistsError:
+            continue
+        return target
+    raise FileExistsError(f"No free backup file name for {stamp} in {backups_dir}")
+
+
 def backup_database(conn: sqlite3.Connection, backups_dir: Path, version: int, keep: int) -> Path:
     """Copy the live database with SQLite's backup API; keep only the newest ``keep``."""
     backups_dir.mkdir(parents=True, exist_ok=True)
-    target = backups_dir / f"nova-{_timestamp()}-v{version}.db"
-    dest = sqlite3.connect(target)
+    target = _claim_backup_path(backups_dir, version)
+    dest = sqlite3.connect(target)  # an empty file is a valid empty database
     try:
         conn.backup(dest)
     finally:
