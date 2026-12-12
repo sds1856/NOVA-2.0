@@ -28,7 +28,7 @@ jobs:
         run: uv run coverage report --include="*/nova/core/*" --fail-under=85
       - name: Coverage gate (overall >= 60%)
         run: uv run coverage report --fail-under=60
-      - name: Run mode - subprocess tests (Ctrl+Break, bounded exit, no data loss)
+      - name: Run mode - subprocess tests (Ctrl+C and Ctrl+Break, bounded exit, no data loss)
         run: uv run pytest tests/integration/test_run_mode.py -v -p no:cacheprovider
       - name: Launcher - nova
         run: uv run nova
