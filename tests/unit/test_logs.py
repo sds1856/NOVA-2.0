@@ -4,7 +4,6 @@ import io
 import logging
 import sys
 import threading
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -14,15 +13,6 @@ from nova.core.config import LoggingSettings
 from nova.core.redaction import REDACTOR
 
 SECRET = "nova-test-secret-VALUE-0123456789"
-
-
-@pytest.fixture(autouse=True)
-def _restore_logging() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
-    old_hook, old_thread_hook = sys.excepthook, threading.excepthook
-    yield
-    logs.shutdown_logging()
-    sys.excepthook, threading.excepthook = old_hook, old_thread_hook
-    logs._content_logging_enabled = False  # pyright: ignore[reportPrivateUsage]
 
 
 def configure(tmp_path: Path, **overrides: object) -> tuple[logs.LoggingStatus, io.StringIO]:

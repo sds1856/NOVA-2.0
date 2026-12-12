@@ -98,7 +98,17 @@ def nova_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _clean_redactor() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
+def _clean_global_state() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
+    """Reset process-wide state that NOVA's startup changes (redactor, logging, hooks)."""
+    import sys
+    import threading
+
+    from nova.core import logs
+
     REDACTOR.clear()
+    old_hook, old_thread_hook = sys.excepthook, threading.excepthook
     yield
     REDACTOR.clear()
+    logs.shutdown_logging()
+    logs._content_logging_enabled = False  # pyright: ignore[reportPrivateUsage]
+    sys.excepthook, threading.excepthook = old_hook, old_thread_hook

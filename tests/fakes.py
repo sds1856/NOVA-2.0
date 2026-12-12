@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from keyring.backend import KeyringBackend
 from keyring.errors import PasswordDeleteError
+
+from nova.core.secret_store import SecretIndex, SecretStore, open_secret_store
 
 
 class MemoryKeyring(KeyringBackend):
@@ -46,3 +50,15 @@ class MemoryIndex:
 
     def remove_secret(self, secret_id: str) -> None:
         self.names.discard(secret_id)
+
+
+def memory_store_factory(backend: MemoryKeyring | None = None) -> Callable[..., SecretStore]:
+    """A start_core_services() secret-store factory over the in-memory keyring."""
+    keyring_backend = backend if backend is not None else MemoryKeyring()
+
+    def factory(*, index: SecretIndex | None = None) -> SecretStore:
+        return open_secret_store(
+            index=index, backend_factory=lambda: keyring_backend, approve=lambda _b: True
+        )
+
+    return factory
