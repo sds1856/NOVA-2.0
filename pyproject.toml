@@ -11,6 +11,9 @@ classifiers = [
     "Private :: Do Not Upload",
 ]
 dependencies = [
+    "keyring>=25.6,<26",
+    "platformdirs>=4.3,<5",
+    "pydantic>=2.11,<3",
     # Desktop UI (LGPL-3.0). Essentials = core Qt modules only, a smaller download than full PySide6.
     "pyside6-essentials>=6.12.1,<7",
 ]
@@ -22,6 +25,8 @@ nova = "nova.app:main"
 dev = [
     "pyright[nodejs]>=1.1.414",
     "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.7",
 ]
 
@@ -50,7 +55,7 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]  # assert is how pytest works
+"tests/**" = ["S101", "S105", "S106"]  # pytest asserts; tests use obvious dummy secrets
 
 [tool.ruff.format]
 quote-style = "double"
@@ -68,6 +73,19 @@ venv = ".venv"
 minversion = "9.0"
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "live: calls a real external service; never run in CI (opt-in, from M6).",
+    "windows: needs real Windows services (e.g. Credential Manager); skipped elsewhere.",
 ]
+
+# ---------------------------------------------------------------- Coverage
+[tool.coverage.run]
+source = ["nova"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]

@@ -2,8 +2,9 @@
 
 A modular, privacy-first personal AI desktop assistant for Windows.
 
-> **Status:** Phase 01 - Foundation, milestone **M1 (project scaffold)**.
-> The app starts and reports its version. The desktop UI, AI providers and modules come in later milestones.
+> **Status:** Phase 01 - Foundation, milestone **M2 (core services)**.
+> Configuration, secure logging, secret storage, the local database and connectivity
+> monitoring work. The desktop UI, AI providers and modules come in later milestones.
 
 ## Principles
 
@@ -32,12 +33,54 @@ uv sync
 uv run nova
 # or
 uv run python -m nova
+
+# 4. Check every core service (secrets are never shown)
+uv run nova --diagnose
 ```
+
+`nova --diagnose` exits with code 0 when every service is OK and 1 when any service runs
+in degraded mode. Code 2 means NOVA could not use its data folder.
+
+## Where NOVA keeps your data
+
+Everything stays on this PC in **`%LOCALAPPDATA%\NOVA`** (local, non-roaming):
+
+| Item | Location |
+|---|---|
+| Your settings file (optional) | `config.toml` (see `config/config.example.toml`) |
+| Database | `data\nova.db` |
+| Database backups | `data\backups\` |
+| Logs | `logs\nova.log` |
+
+Set `NOVA_HOME` to move everything to another folder.
+
+**API keys** are stored only in **Windows Credential Manager**, never in files. If secure
+storage is not available, NOVA says so and saves nothing. Logs, error messages and
+`--diagnose` output mask secrets automatically. Turning on **BitLocker** (free, built into
+Windows) protects the data folder at rest.
+
+**Network:** with the default settings NOVA makes **no network connections at all**.
+Connectivity checks only run against hosts you configure (and, from M6, the AI providers
+you set up).
+
+## Degraded mode
+
+If a service fails, NOVA keeps running and tells you:
+
+| Problem | What NOVA does |
+|---|---|
+| Invalid `config.toml` | Uses built-in defaults; your file is left untouched |
+| Log file not writable | Logs to the console only |
+| Database locked, damaged or from a newer NOVA | Temporary in-memory database; a damaged file is renamed and kept, never deleted |
+| Secure secret storage unavailable | No API keys can be used; nothing is stored insecurely |
+| Connectivity probe errors | Reported as offline; never crashes |
+| Data folder unusable | **Stops** with a clear message (exit code 2) |
 
 ## Development
 
 ```powershell
 uv run pytest               # tests
+uv run pytest --cov         # tests with coverage
 uv run ruff check .         # lint
 uv run ruff format .        # format
 uv run pyright              # strict type check
@@ -48,25 +91,49 @@ uv run pyright              # strict type check
 ```
 src/nova/
   app.py            bootstrap / entry point
-  core/             kernel: config, logging, events, registry, modules (provider-agnostic)
+  core/             provider-agnostic core services:
+    paths.py          data folder (%LOCALAPPDATA%\NOVA, NOVA_HOME override)
+    config.py         typed settings: defaults -> config.toml -> NOVA_* env vars
+    redaction.py      secret masking used everywhere
+    logs.py           redacting, rotating logs; crash hooks
+    secret_store.py   Windows Credential Manager (only)
+    storage.py        SQLite database; migrations.py: versioned schema
+    connectivity.py   privacy-first online/offline monitor
+    health.py         OK / DEGRADED / FAILED service report
+    errors.py         error types
   ai/               provider interface, router, fallback chain
     providers/      one adapter per provider
   modules/          features (chat; later voice, memory, vision, PC control)
   ui/               PySide6 desktop UI
 tests/              unit, integration, ui, contract, fixtures
-config/             shipped defaults (never secrets)
-docs/               architecture notes and decision records (ADRs)
+config/             config.example.toml: every setting, documented (never secrets)
+docs/adr/           architecture decision records
 ```
 
 ## Dependencies and licenses
 
+All free and open source. Licenses are taken from each installed package's metadata.
+
+**Runtime**
+
 | Package | Purpose | License |
 |---|---|---|
-| PySide6-Essentials (+ shiboken6) | Desktop UI toolkit (Qt 6) | LGPL-3.0 |
-| ruff *(dev)* | Lint and format | MIT |
-| pyright *(dev)* | Static type checking | MIT |
-| nodejs-wheel-binaries *(dev, via pyright)* | Bundled Node.js runtime for pyright | MIT |
-| pytest *(dev)* | Testing | MIT |
+| PySide6-Essentials (+ shiboken6) | Desktop UI toolkit (Qt 6) | LGPL-3.0 (or GPL-2.0/3.0) |
+| pydantic (+ pydantic-core, annotated-types, typing-inspection) | Typed, validated settings | MIT |
+| platformdirs | Windows data folder location | MIT |
+| keyring (+ jaraco.classes, jaraco.functools, jaraco.context, more-itertools) | Windows Credential Manager access | MIT |
+| pywin32-ctypes *(Windows only, via keyring)* | Credential Manager API bindings | BSD-3-Clause |
+| SecretStorage, jeepney, cryptography, cffi, pycparser *(Linux only, via keyring; never used by NOVA)* | Linux keyring support | BSD-3 / MIT / Apache-2.0 or BSD-3 / MIT-0 / BSD-3 |
+
+**Development**
+
+| Package | Purpose | License |
+|---|---|---|
+| ruff | Lint and format | MIT |
+| pyright (+ nodejs-wheel-binaries, nodeenv) | Static type checking | MIT (nodeenv: BSD) |
+| pytest | Testing | MIT |
+| pytest-asyncio | Async tests | Apache-2.0 |
+| pytest-cov (+ coverage) | Coverage measurement and gates | MIT (coverage: Apache-2.0) |
 | uv / uv_build *(tool)* | Environment, lockfile, build backend | MIT or Apache-2.0 |
 
 ## Roadmap (Phase 01)

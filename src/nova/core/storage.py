@@ -1,0 +1,276 @@
+"""Local SQLite storage: one database file, ``nova.db``, in the NOVA data folder.
+
+* Connection settings: WAL journal, foreign keys on, 5 s busy timeout, synchronous=NORMAL.
+* Parameterized queries only.
+* A damaged file is renamed (``nova.db.corrupt-<timestamp>``, never deleted) and a fresh
+  database is created. A database from a newer NOVA is refused, never modified.
+* Defence in depth: values that contain a registered secret or a key-shaped token are
+  refused, so secrets can never end up in the database.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import sqlite3
+import threading
+from collections.abc import Generator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from nova.core.errors import StorageCorruptError, StorageError
+from nova.core.migrations import MigrationResult, current_version, migrate, utc_now
+from nova.core.redaction import REDACTOR, Redactor
+
+logger = logging.getLogger("nova.core.storage")
+
+DEFAULT_BUSY_TIMEOUT_MS = 5000
+_CORRUPT_CODES = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+
+
+def _timestamp() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def _is_corruption(exc: sqlite3.Error) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    return isinstance(code, int) and (code & 0xFF) in _CORRUPT_CODES
+
+
+def _configure(conn: sqlite3.Connection, busy_timeout_ms: int) -> None:
+    conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
+
+
+def _connect(path: Path | str, busy_timeout_ms: int) -> sqlite3.Connection:
+    conn = sqlite3.connect(
+        path,
+        timeout=busy_timeout_ms / 1000,
+        isolation_level=None,  # autocommit; transactions are explicit
+        check_same_thread=False,  # access is serialized by Storage's lock
+    )
+    try:
+        _configure(conn, busy_timeout_ms)
+        result = conn.execute("PRAGMA quick_check").fetchone()[0]
+        if result != "ok":
+            raise StorageCorruptError("The database file is damaged", detail=str(result))
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def backup_database(conn: sqlite3.Connection, backups_dir: Path, version: int, keep: int) -> Path:
+    """Copy the live database with SQLite's backup API; keep only the newest ``keep``."""
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    target = backups_dir / f"nova-{_timestamp()}-v{version}.db"
+    dest = sqlite3.connect(target)
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+    existing = sorted(backups_dir.glob("nova-*-v*.db"))
+    for old in existing[: max(0, len(existing) - keep)]:
+        old.unlink(missing_ok=True)
+    logger.info("Database backed up to %s", target)
+    return target
+
+
+class Storage:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        path: Path | None,
+        *,
+        migration: MigrationResult,
+        recovered_from: Path | None = None,
+        redactor: Redactor = REDACTOR,
+    ) -> None:
+        self._conn = conn
+        self._path = path
+        self._lock = threading.RLock()
+        self._redactor = redactor
+        self.migration = migration
+        self.recovered_from = recovered_from
+
+    # ------------------------------------------------------------ opening
+
+    @classmethod
+    def open(
+        cls,
+        path: Path,
+        *,
+        backups_dir: Path,
+        backup_before_migration: bool = True,
+        backups_to_keep: int = 3,
+        busy_timeout_ms: int = DEFAULT_BUSY_TIMEOUT_MS,
+        redactor: Redactor = REDACTOR,
+    ) -> Storage:
+        """Open (creating or upgrading) the database. Raises StorageError on failure."""
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise StorageError(
+                f"Cannot create the data folder {path.parent}", detail=type(exc).__name__
+            ) from exc
+
+        recovered: Path | None = None
+        try:
+            try:
+                conn = _connect(path, busy_timeout_ms)
+            except StorageCorruptError:
+                recovered = cls._quarantine(path)
+                conn = _connect(path, busy_timeout_ms)
+            except sqlite3.DatabaseError as exc:
+                if not _is_corruption(exc):
+                    raise
+                recovered = cls._quarantine(path)
+                conn = _connect(path, busy_timeout_ms)
+        except sqlite3.Error as exc:
+            raise StorageError(
+                f"Cannot open the database {path}", detail=f"{type(exc).__name__}: {exc}"
+            ) from exc
+
+        def make_backup(version: int) -> Path:
+            return backup_database(conn, backups_dir, version, backups_to_keep)
+
+        try:
+            result = migrate(conn, backup=make_backup if backup_before_migration else None)
+        except BaseException:
+            conn.close()
+            raise
+        if result.migrated:
+            logger.info("Database schema v%d -> v%d", result.from_version, result.to_version)
+        return cls(conn, path, migration=result, recovered_from=recovered, redactor=redactor)
+
+    @classmethod
+    def in_memory(cls, *, redactor: Redactor = REDACTOR) -> Storage:
+        """A temporary database: used in degraded mode; nothing survives a restart."""
+        conn = _connect(":memory:", DEFAULT_BUSY_TIMEOUT_MS)
+        return cls(conn, None, migration=migrate(conn), redactor=redactor)
+
+    @staticmethod
+    def _quarantine(path: Path) -> Path:
+        """Rename a damaged database (and its WAL/SHM files). Never deletes anything."""
+        suffix = f".corrupt-{_timestamp()}"
+        target = path.with_name(path.name + suffix)
+        try:
+            path.rename(target)
+            for extra in ("-wal", "-shm"):
+                side = path.with_name(path.name + extra)
+                if side.exists():
+                    side.rename(side.with_name(side.name + suffix))
+        except OSError as exc:
+            raise StorageError(
+                f"The database {path} is damaged and could not be moved aside",
+                detail=type(exc).__name__,
+            ) from exc
+        logger.error("Database was damaged; moved to %s and starting fresh", target)
+        return target
+
+    # ------------------------------------------------------------ basics
+
+    @property
+    def path(self) -> Path | None:
+        return self._path
+
+    @property
+    def is_in_memory(self) -> bool:
+        return self._path is None
+
+    @property
+    def schema_version(self) -> int:
+        with self._lock:
+            return current_version(self._conn)
+
+    def integrity_check(self) -> str:
+        with self._lock:
+            return str(self._conn.execute("PRAGMA integrity_check").fetchone()[0])
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    @contextlib.contextmanager
+    def _transaction(self) -> Generator[sqlite3.Connection]:
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                yield self._conn
+                self._conn.execute("COMMIT")
+            except sqlite3.Error as exc:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise StorageError("Database write failed", detail=type(exc).__name__) from exc
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+
+    def _query_one(self, sql: str, params: tuple[Any, ...]) -> tuple[Any, ...] | None:
+        with self._lock:
+            try:
+                row: tuple[Any, ...] | None = self._conn.execute(sql, params).fetchone()
+            except sqlite3.Error as exc:
+                raise StorageError("Database read failed", detail=type(exc).__name__) from exc
+            return row
+
+    # ------------------------------------------------------------ settings
+
+    def set_setting(self, key: str, value: object) -> None:
+        try:
+            text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise StorageError(
+                f"Setting '{key}' is not a plain JSON value", detail=type(exc).__name__
+            ) from None
+        if self._redactor.contains_secret(text) or self._redactor.contains_secret(key):
+            raise StorageError(
+                f"Refusing to store setting '{key}': it contains a secret",
+                detail="secrets belong in Windows Credential Manager",
+            )
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, "
+                "updated_at = excluded.updated_at",
+                (key, text, utc_now()),
+            )
+
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        row = self._query_one("SELECT value_json FROM settings WHERE key = ?", (key,))
+        return default if row is None else json.loads(row[0])
+
+    def delete_setting(self, key: str) -> bool:
+        with self._transaction() as conn:
+            return conn.execute("DELETE FROM settings WHERE key = ?", (key,)).rowcount > 0
+
+    def get_meta(self, key: str) -> str | None:
+        row = self._query_one("SELECT value FROM app_meta WHERE key = ?", (key,))
+        return None if row is None else str(row[0])
+
+    # ------------------------------------------------------------ secret index (names only)
+
+    def record_secret(self, secret_id: str) -> None:
+        now = utc_now()
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT INTO secret_index (secret_id, created_at, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(secret_id) DO UPDATE SET updated_at = excluded.updated_at",
+                (secret_id, now, now),
+            )
+
+    def remove_secret(self, secret_id: str) -> None:
+        with self._transaction() as conn:
+            conn.execute("DELETE FROM secret_index WHERE secret_id = ?", (secret_id,))
+
+    def list_secrets(self) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT secret_id FROM secret_index ORDER BY secret_id"
+            ).fetchall()
+        return [str(r[0]) for r in rows]

@@ -12,8 +12,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - name: Install (locked)
         run: uv sync --locked
       - name: Lint
@@ -22,5 +22,17 @@ jobs:
         run: uv run ruff format --check .
       - name: Type check
         run: uv run pyright
-      - name: Tests
-        run: uv run pytest
+      - name: Tests with coverage
+        run: uv run pytest --cov --cov-report=term-missing
+      - name: Coverage gate (core >= 85%)
+        run: uv run coverage report --include="*/nova/core/*" --fail-under=85
+      - name: Coverage gate (overall >= 60%)
+        run: uv run coverage report --fail-under=60
+      - name: Launcher - nova
+        run: uv run nova
+        env:
+          NOVA_HOME: ${{ runner.temp }}\nova-home
+      - name: Launcher - nova --diagnose (must be all OK on Windows)
+        run: uv run nova --diagnose
+        env:
+          NOVA_HOME: ${{ runner.temp }}\nova-home
