@@ -94,8 +94,11 @@ class ThreadReport:
 
     @property
     def blocks_exit(self) -> bool:
-        """True if a live non-daemon thread remains: Python would wait for it at exit."""
-        return any(not t.daemon for t in self.stuck)
+        """True if a worker thread is still alive: Python would wait for it at exit.
+
+        Daemon or not: ``concurrent.futures`` joins every executor thread at exit.
+        """
+        return bool(self.stuck)
 
 
 @dataclass(frozen=True, slots=True)

@@ -110,6 +110,10 @@ class UiPreferences:
 StatusListener = Callable[[StatusSnapshot], None]
 
 
+class UiUnavailableError(RuntimeError):
+    """The desktop UI cannot be shown (for example Qt cannot be loaded, no display)."""
+
+
 class Backend(Protocol):
     """Commands and data the UI may use. Every method is safe to call from the GUI thread."""
 

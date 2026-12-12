@@ -18,7 +18,6 @@ logs are flushed and closed. See ADR-0004.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import contextlib
 import logging
 import os
@@ -26,7 +25,7 @@ import platform
 import signal
 import sys
 import threading
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
@@ -49,14 +48,19 @@ from nova.core.redaction import REDACTOR
 from nova.core.secret_store import SecretIndex, SecretStore, open_secret_store
 from nova.core.storage import Storage
 from nova.modules.builtin import BUILTIN_MODULES
+from nova.runtime.kernel_thread import KernelThread
+from nova.runtime.loop import LOOP_CLOSE_TIMEOUT_S as LOOP_CLOSE_TIMEOUT_S  # re-export
+from nova.runtime.loop import run_event_loop as run_event_loop  # re-export (M3 API)
+from nova.runtime.ui_backend import CoreUiBackend
+from nova.ui.contracts import Backend, UiUnavailableError
 
 APP_NAME = "NOVA 2.0"
 EXIT_OK = 0
 EXIT_DEGRADED = 1
 EXIT_FATAL = 2
+EXIT_GUI_UNAVAILABLE = 3
 EXIT_INTERRUPTED = 130
 READY_LINE = "NOVA is running. Press Ctrl+C to stop."
-LOOP_CLOSE_TIMEOUT_S = 1.0
 FORCED_EXIT_STORAGE_TIMEOUT_S = 2.0
 # After a second Ctrl+C the process ends within this time no matter what (see
 # _arm_exit_watchdog): orderly cleanup normally finishes far sooner.
@@ -182,36 +186,6 @@ def start_core_services(
     for problem in health.problems:
         logger.warning("Service %s is %s: %s", problem.name, problem.state.value, problem.reason)
     return CoreServices(paths, loaded, log_status, storage, secrets, monitor, health)
-
-
-def run_event_loop[T](main: Callable[[], Coroutine[Any, Any, T]]) -> T:
-    """Like ``asyncio.run()``, but closing never waits forever.
-
-    ``asyncio.run()`` waits without limit for leftover tasks after cancelling them, so one
-    task that ignores cancellation would hang NOVA at exit. Here leftovers get
-    ``LOOP_CLOSE_TIMEOUT_S`` and are then abandoned (and logged).
-    """
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(main())
-    finally:
-        try:
-            _cancel_leftovers(loop)
-        finally:
-            loop.close()
-
-
-def _cancel_leftovers(loop: asyncio.AbstractEventLoop) -> None:
-    pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-    for task in pending:
-        task.cancel()
-    if pending:
-        loop.run_until_complete(asyncio.wait(pending, timeout=LOOP_CLOSE_TIMEOUT_S))
-    for task in pending:
-        if not task.done():
-            logger.warning("Task %s ignored cancellation; abandoned at exit", task.get_name())
-    with contextlib.suppress(Exception):
-        loop.run_until_complete(asyncio.wait_for(loop.shutdown_asyncgens(), LOOP_CLOSE_TIMEOUT_S))
 
 
 def check_connectivity_once(services: CoreServices) -> None:
@@ -593,23 +567,150 @@ def run_headless(
             summary = run_event_loop(lambda: _serve(kernel, stream))
         except KeyboardInterrupt:
             return _after_second_interrupt(kernel, services, stream, hard_exit)
-        # Re-check after the loop has closed: are threads still alive *now*?
-        stuck = kernel.busy_threads_blocking_exit()
-        if summary.deadline_exceeded and stuck:
-            deadline_s = services.config.settings.kernel.shutdown_timeout_s
-            _forced_exit(services, stuck, f"after the {deadline_s:g}s shutdown deadline", hard_exit)
-        failed = [s.name for s in kernel.modules.statuses() if s.state is ModuleState.FAILED]
-        if summary.clean and not failed:
-            print(f"{APP_NAME} stopped cleanly.", file=stream, flush=True)
-            return EXIT_OK
-        print(f"{APP_NAME} stopped with problems:", file=stream)
-        for line in summary.lines()[1:]:
-            print(REDACTOR.redact(line), file=stream)
-        for name in failed:
-            print(f"  module failed: {name}", file=stream)
-        stream.flush()
-        return EXIT_DEGRADED
+        return _finish_shutdown(kernel, services, summary, stream, hard_exit)
     finally:
+        services.close()
+
+
+def _finish_shutdown(
+    kernel: Kernel,
+    services: CoreServices,
+    summary: ShutdownSummary,
+    stream: TextIO | None,
+    hard_exit: Callable[[int], NoReturn],
+) -> int:
+    """After the kernel stopped: forced exit if a thread is stuck, else report (0 or 1)."""
+    # Re-check after the loop has closed: are threads still alive *now*?
+    stuck = kernel.busy_threads_blocking_exit()
+    if summary.deadline_exceeded and stuck:
+        deadline_s = services.config.settings.kernel.shutdown_timeout_s
+        _forced_exit(services, stuck, f"after the {deadline_s:g}s shutdown deadline", hard_exit)
+    failed = [s.name for s in kernel.modules.statuses() if s.state is ModuleState.FAILED]
+    if summary.clean and not failed:
+        print(f"{APP_NAME} stopped cleanly.", file=stream, flush=True)
+        return EXIT_OK
+    print(f"{APP_NAME} stopped with problems:", file=stream)
+    for line in summary.lines()[1:]:
+        print(REDACTOR.redact(line), file=stream)
+    for name in failed:
+        print(f"  module failed: {name}", file=stream)
+    if stream is not None:
+        stream.flush()
+    return EXIT_DEGRADED
+
+
+# ---------------------------------------------------------------------- desktop UI
+
+UiMain = Callable[[Backend], int]
+GUI_STATUS_INTERVAL_S = 1.0
+GUI_KERNEL_START_WAIT_S = 0.0  # the window shows at once; it displays "starting" meanwhile
+# The kernel thread finishes within the shutdown deadline plus loop close (bounded) and
+# this margin; if it does not, the process still ends (daemon thread, forced exit rules).
+GUI_KERNEL_JOIN_MARGIN_S = 2 * LOOP_CLOSE_TIMEOUT_S + 3.0
+
+
+class _GuiSignals:
+    """Ctrl+C / SIGTERM / Ctrl+Break while the window is open (main thread only).
+
+    The handlers do no logging and take no locks: they only ask the kernel to stop
+    (thread-safe). The window closes itself when it sees the STOPPING phase. A second
+    Ctrl+C ends the wait for the kernel and takes the exit-130 path of ADR-0004.
+    Python runs these handlers between bytecodes, so the UI keeps a short wake-up timer
+    while Qt's event loop runs.
+    """
+
+    def __init__(self, host: KernelThread) -> None:
+        self._host = host
+        self.ctrl_c_presses = 0
+        self._previous: dict[int, object] = {}
+
+    @property
+    def interrupted_twice(self) -> bool:
+        return self.ctrl_c_presses >= 2
+
+    def _handler(self, signum: int, frame: object) -> None:
+        if signum == signal.SIGINT:
+            self.ctrl_c_presses += 1
+        self._host.request_stop(f"signal {signal.Signals(signum).name}")
+
+    def install(self) -> None:
+        wanted = [signal.SIGINT, signal.SIGTERM]
+        sigbreak = getattr(signal, "SIGBREAK", None)  # Windows only
+        if sigbreak is not None:
+            wanted.append(sigbreak)
+        for sig in wanted:
+            with contextlib.suppress(ValueError, OSError):  # ValueError: not the main thread
+                self._previous[sig] = signal.signal(sig, self._handler)
+
+    def restore(self) -> None:
+        for sig, old in self._previous.items():
+            with contextlib.suppress(ValueError, OSError, TypeError):
+                signal.signal(sig, old)  # pyright: ignore[reportArgumentType]
+
+
+def run_gui(
+    *,
+    ui_main: UiMain,
+    environ: Mapping[str, str] | None = None,
+    modules: Sequence[type[Module]] = BUILTIN_MODULES,
+    hard_exit: Callable[[int], NoReturn] = os._exit,
+    status_interval_s: float = GUI_STATUS_INTERVAL_S,
+) -> int:
+    """``nova --gui``: the kernel on its own thread, the window on the main thread.
+
+    Exit codes: 0 clean shutdown; 1 stopped with problems (including the bounded forced
+    exit when a worker thread is stuck at the deadline); 2 data folder unusable; 3 the
+    GUI could not start (``UiUnavailableError``); 130 a second Ctrl+C in the console.
+    """
+    stream = sys.stdout
+    try:
+        services = start_core_services(environ=environ)
+    except DataPathError as exc:
+        print(f"{APP_NAME} cannot start: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+    kernel = create_kernel(services, modules)
+    host = KernelThread(kernel, tick_interval_s=status_interval_s)
+    backend = CoreUiBackend(
+        health=services.health,
+        kernel=kernel,
+        connectivity=services.connectivity,
+        settings=services.config.settings,
+        storage=services.storage,
+        data_folder=services.paths.home,
+        app_name=APP_NAME,
+        version=__version__,
+        phase=lambda: host.phase,
+    )
+    host.on_tick = backend.refresh
+    signals = _GuiSignals(host)
+    signals.install()
+    try:
+        backend.refresh()  # the first snapshot ("starting"), before the kernel thread runs
+        host.start(GUI_KERNEL_START_WAIT_S)
+        gui_failed = False
+        try:
+            ui_main(backend)
+        except UiUnavailableError as exc:
+            gui_failed = True
+            logger.error("The desktop UI could not start: %s", exc)
+            print(f"{APP_NAME}: the window could not be shown: {exc}", file=sys.stderr)
+        host.request_stop("GUI could not start" if gui_failed else "window closed")
+        deadline_s = services.config.settings.kernel.shutdown_timeout_s
+        summary = host.join(
+            deadline_s + GUI_KERNEL_JOIN_MARGIN_S, lambda: signals.interrupted_twice
+        )
+        if signals.interrupted_twice:
+            return _after_second_interrupt(kernel, services, stream, hard_exit)
+        if summary is None:
+            logger.error("The kernel thread did not finish within %gs", deadline_s)
+            stuck = kernel.busy_threads_blocking_exit()
+            if stuck:
+                _forced_exit(services, stuck, "after the kernel thread did not finish", hard_exit)
+            return EXIT_DEGRADED
+        code = _finish_shutdown(kernel, services, summary, stream, hard_exit)
+        return EXIT_GUI_UNAVAILABLE if gui_failed else code
+    finally:
+        signals.restore()
         services.close()
 
 
