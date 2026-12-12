@@ -6,24 +6,32 @@
   "fail" and chained fallbacks, or a backend chosen through keyring's own configuration
   or ``PYTHON_KEYRING_BACKEND``, is refused. NOVA then reports that secure storage is
   unavailable and **saves nothing anywhere**.
-* Secret values are returned as :class:`SecretValue`, which never prints its value. The
-  one way to read it is :meth:`SecretValue.reveal_for_request`, which an architecture
-  test restricts to approved modules.
+* Secret values are returned as :class:`SecretValue`, which never prints its value and
+  does not even hold it as an attribute (values live, masked, in a private vault). The
+  one way to read it is :meth:`SecretValue.reveal_for_request`, which refuses callers
+  outside ``nova.ai.providers`` at runtime and is also restricted by architecture tests.
 * Every loaded or saved value is registered with the redactor, so it is masked in logs.
 * Only secret *names* are recorded locally (in the database's ``secret_index``).
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import sys
+import weakref
 from collections.abc import Callable
+from secrets import token_bytes
 from typing import NoReturn, Protocol
 
 from keyring.backend import KeyringBackend
 
-from nova.core.errors import SecretStoreError, SecretStoreUnavailableError
+from nova.core.errors import (
+    SecretAccessDeniedError,
+    SecretStoreError,
+    SecretStoreUnavailableError,
+)
 from nova.core.redaction import REDACTOR, Redactor
 
 logger = logging.getLogger("nova.core.secrets")
@@ -37,14 +45,68 @@ _MAX_SECRET_ID_LENGTH = 128
 APPROVED_BACKEND = "keyring.backends.Windows.WinVaultKeyring"
 
 
-class SecretValue:
-    """A secret that cannot leak through printing, formatting, logging or pickling."""
+# Modules allowed to call SecretValue.reveal_for_request(), checked at call time.
+# Read only by this module; an architecture test forbids references anywhere else in
+# NOVA (tests may widen it with pytest's monkeypatch).
+REVEAL_APPROVED_PREFIXES: tuple[str, ...] = ("nova.ai.providers.",)
 
-    __slots__ = ("_secret_id", "_value")
+
+def _is_approved_caller(module: str) -> bool:
+    if module == __name__:
+        return True
+    return any(module.startswith(prefix) for prefix in REVEAL_APPROVED_PREFIXES)
+
+
+class _SecretVault:
+    """Holds secret values *outside* the SecretValue objects, masked at rest.
+
+    * A SecretValue has no attribute containing its value, so ``vars()``, ``dir()``,
+      debuggers, ``gc.get_referents()`` and accidental ``obj._value`` access find nothing.
+    * Stored bytes are XOR-masked with a random one-time pad, so the plaintext is not kept
+      in this store's memory between uses.
+    * Entries disappear automatically when their SecretValue is garbage collected.
+
+    Limitation: Python offers no true in-process isolation. Code running inside NOVA could
+    still dig the value out (for example via this private object); the architecture tests
+    forbid that in NOVA's code, and ADR-0002 documents the limit.
+    """
+
+    def __init__(self) -> None:
+        self._entries: weakref.WeakKeyDictionary[SecretValue, tuple[bytes, bytes]] = (
+            weakref.WeakKeyDictionary()
+        )
+
+    def put(self, owner: SecretValue, value: str) -> None:
+        data = value.encode("utf-8")
+        pad = token_bytes(len(data))
+        self._entries[owner] = (bytes(a ^ b for a, b in zip(data, pad, strict=True)), pad)
+
+    def get(self, owner: SecretValue) -> str:
+        masked, pad = self._entries[owner]
+        return bytes(a ^ b for a, b in zip(masked, pad, strict=True)).decode("utf-8")
+
+    def length(self, owner: SecretValue) -> int:
+        return len(self._entries[owner][0])
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+_VAULT = _SecretVault()
+
+
+class SecretValue:
+    """A secret that cannot leak through printing, formatting, logging or pickling.
+
+    The value is not stored on the object itself (see :class:`_SecretVault`), and only
+    approved modules may read it through :meth:`reveal_for_request`.
+    """
+
+    __slots__ = ("__weakref__", "_secret_id")
 
     def __init__(self, secret_id: str, value: str) -> None:
         self._secret_id = secret_id
-        self._value = value
+        _VAULT.put(self, value)
 
     @property
     def secret_id(self) -> str:
@@ -53,11 +115,27 @@ class SecretValue:
     def reveal_for_request(self) -> str:
         """Return the real value, only to authenticate an outgoing provider request.
 
-        Approved callers: this module and AI provider adapters (``nova.ai.providers``).
-        Enforced by ``tests/unit/test_architecture.py``.
+        Allowed callers: AI provider adapters (``nova.ai.providers.*``) and this module.
+        Any other caller gets :class:`SecretAccessDeniedError`. The check uses the calling
+        module's name; it stops accidental misuse, while the architecture tests stop
+        deliberate misuse in NOVA's own code.
         """
+        frame = inspect.currentframe()
+        caller = frame.f_back if frame is not None else None
+        module = str(caller.f_globals.get("__name__", "")) if caller is not None else ""
+        del frame, caller  # avoid reference cycles through frames
+        if not _is_approved_caller(module):
+            logger.warning(
+                "Blocked attempt to reveal secret '%s' from module '%s'",
+                self._secret_id,
+                module or "?",
+            )
+            raise SecretAccessDeniedError(
+                f"Module '{module or '?'}' is not allowed to read secret '{self._secret_id}'",
+                detail="only AI provider adapters (nova.ai.providers) may reveal secrets",
+            )
         logger.debug("Secret '%s' revealed for an authenticated request", self._secret_id)
-        return self._value
+        return _VAULT.get(self)
 
     def __repr__(self) -> str:
         return f"SecretValue({self._secret_id!r}, {MASKED!r})"
@@ -72,7 +150,7 @@ class SecretValue:
         raise TypeError("SecretValue cannot be pickled or serialized")
 
     def __bool__(self) -> bool:
-        return bool(self._value)
+        return _VAULT.length(self) > 0
 
 
 class SecretIndex(Protocol):

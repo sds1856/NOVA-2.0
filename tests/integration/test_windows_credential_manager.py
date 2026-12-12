@@ -16,6 +16,7 @@ pytestmark = [
 ]
 
 
+@pytest.mark.usefixtures("allow_test_reveal")
 def test_real_credential_manager_round_trip() -> None:
     index = MemoryIndex()
     store = open_secret_store(index=index)

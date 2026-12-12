@@ -112,3 +112,15 @@ def _clean_global_state() -> Iterator[None]:  # pyright: ignore[reportUnusedFunc
     logs.shutdown_logging()
     logs._content_logging_enabled = False  # pyright: ignore[reportPrivateUsage]
     sys.excepthook, threading.excepthook = old_hook, old_thread_hook
+
+
+@pytest.fixture
+def allow_test_reveal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Opt-in: let test code call reveal_for_request(). Denied by default, as in NOVA."""
+    from nova.core import secret_store
+
+    monkeypatch.setattr(
+        secret_store,
+        "REVEAL_APPROVED_PREFIXES",
+        (*secret_store.REVEAL_APPROVED_PREFIXES, "tests."),
+    )

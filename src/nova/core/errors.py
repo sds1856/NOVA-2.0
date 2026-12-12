@@ -50,3 +50,7 @@ class SecretStoreError(NovaError):
 
 class SecretStoreUnavailableError(SecretStoreError):
     """No secure secret storage is available. Secrets are never saved insecurely."""
+
+
+class SecretAccessDeniedError(SecretStoreError):
+    """Code outside the approved modules tried to read a secret's real value."""

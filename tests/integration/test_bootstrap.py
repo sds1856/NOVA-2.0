@@ -76,6 +76,7 @@ class TestHealthyStartup:
 
 
 class TestSecretsNeverLeak:
+    @pytest.mark.usefixtures("allow_test_reveal")
     def test_secret_absent_from_every_output(
         self, services: app.CoreServices, nova_home: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

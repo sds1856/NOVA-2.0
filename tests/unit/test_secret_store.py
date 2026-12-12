@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import pickle
@@ -7,7 +8,11 @@ import sys
 
 import pytest
 
-from nova.core.errors import SecretStoreError, SecretStoreUnavailableError
+from nova.core.errors import (
+    SecretAccessDeniedError,
+    SecretStoreError,
+    SecretStoreUnavailableError,
+)
 from nova.core.redaction import REDACTOR
 from nova.core.secret_store import (
     MASKED,
@@ -71,7 +76,8 @@ class TestSecretValue:
         with pytest.raises(TypeError):
             json.dumps({"k": s})
 
-    def test_reveal_for_request_is_the_only_way_and_logs_name_only(
+    @pytest.mark.usefixtures("allow_test_reveal")
+    def test_reveal_for_approved_caller_logs_name_only(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level(logging.DEBUG, logger="nova.core.secrets")
@@ -83,7 +89,112 @@ class TestSecretValue:
         assert bool(s)
 
 
+def reveal_as(module: str, secret: SecretValue) -> str:
+    """Call reveal_for_request() from code whose module name is ``module``."""
+    namespace: dict[str, object] = {"__name__": module, "secret": secret}
+    exec("result = secret.reveal_for_request()", namespace)  # noqa: S102 - test-controlled code
+    return str(namespace["result"])
+
+
+class TestRevealRestriction:
+    def test_denied_by_default_and_value_not_in_error_or_log(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.WARNING, logger="nova.core.secrets")
+        s = SecretValue("provider/demo", KEY)
+        with pytest.raises(SecretAccessDeniedError) as exc:
+            s.reveal_for_request()
+        assert "tests.unit.test_secret_store" in str(exc.value)
+        assert "provider/demo" in str(exc.value)
+        assert KEY not in str(exc.value)
+        assert KEY not in repr(exc.value)
+        assert "Blocked attempt to reveal secret 'provider/demo'" in caplog.text
+        assert KEY not in caplog.text
+
+    def test_provider_adapter_module_is_allowed(self) -> None:
+        s = SecretValue("provider/demo", KEY)
+        assert reveal_as("nova.ai.providers.openai_compatible", s) == KEY
+        assert reveal_as("nova.ai.providers.sub.package.adapter", s) == KEY
+
+    @pytest.mark.parametrize(
+        "module",
+        [
+            "nova.ai.providers",  # the package itself is not an adapter
+            "nova.ai.providersevil",  # look-alike prefix
+            "nova.ai.router",
+            "nova.core.config",
+            "nova.core.storage",
+            "nova.ui.chat_view",
+            "nova.modules.chat.module",
+            "__main__",
+            "some_plugin",
+            "",
+        ],
+    )
+    def test_other_modules_are_denied(self, module: str) -> None:
+        with pytest.raises(SecretAccessDeniedError):
+            reveal_as(module, SecretValue("provider/demo", KEY))
+
+    def test_store_module_itself_is_allowed(self) -> None:
+        from nova.core import secret_store
+
+        assert reveal_as(secret_store.__name__, SecretValue("provider/demo", KEY)) == KEY
+
+
+class TestVault:
+    def test_value_is_not_an_attribute_of_the_object(self) -> None:
+        s = SecretValue("provider/demo", KEY)
+        assert not hasattr(s, "_value")
+        assert not hasattr(s, "__dict__")
+        slot_values = [getattr(s, n) for n in SecretValue.__slots__ if hasattr(s, n)]
+        assert KEY not in [str(v) for v in slot_values]
+        assert all(KEY not in name for name in dir(s))
+        assert KEY not in repr(gc.get_referents(s))
+
+    def test_vault_keeps_values_masked(self) -> None:
+        from nova.core import secret_store
+
+        s = SecretValue("provider/demo", KEY)
+        masked, pad = secret_store._VAULT._entries[s]  # pyright: ignore[reportPrivateUsage]
+        assert KEY.encode() not in masked
+        assert masked != KEY.encode()
+        assert len(pad) == len(KEY.encode())
+        assert KEY not in repr(gc.get_referents(secret_store._VAULT._entries))  # pyright: ignore[reportPrivateUsage]
+
+    def test_same_value_twice_uses_different_pads(self) -> None:
+        from nova.core import secret_store
+
+        a, b = SecretValue("provider/a", KEY), SecretValue("provider/b", KEY)
+        entries = secret_store._VAULT._entries  # pyright: ignore[reportPrivateUsage]
+        assert entries[a][0] != entries[b][0]
+
+    def test_vault_entry_released_with_the_object(self) -> None:
+        from nova.core import secret_store
+
+        before = len(secret_store._VAULT)  # pyright: ignore[reportPrivateUsage]
+        s = SecretValue("provider/demo", KEY)
+        assert len(secret_store._VAULT) == before + 1  # pyright: ignore[reportPrivateUsage]
+        del s
+        gc.collect()
+        assert len(secret_store._VAULT) == before  # pyright: ignore[reportPrivateUsage]
+
+    def test_unicode_values_round_trip(self) -> None:
+        from nova.core import secret_store
+
+        value = "clé-sécrète-ünïcødé-✓-0123"
+        assert reveal_as(secret_store.__name__, SecretValue("provider/u", value)) == value
+
+    def test_copy_is_refused(self) -> None:
+        import copy
+
+        with pytest.raises(TypeError):
+            copy.copy(SecretValue("provider/demo", KEY))
+        with pytest.raises(TypeError):
+            copy.deepcopy(SecretValue("provider/demo", KEY))
+
+
 class TestStore:
+    @pytest.mark.usefixtures("allow_test_reveal")
     def test_set_get_has_delete(
         self, store: KeyringSecretStore, keyring_backend: MemoryKeyring, index: MemoryIndex
     ) -> None:

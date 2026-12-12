@@ -20,12 +20,22 @@ diagnostics. No paid secret manager may be used.
    keyring's configuration or `PYTHON_KEYRING_BACKEND`.
 3. **No insecure fallback.** If secure storage is unavailable, NOVA reports it (startup,
    `--diagnose`, logs) and every secret operation refuses. Nothing is saved anywhere.
-4. **`SecretValue` wrapper.** `str`, `repr` and formatting print `**********`; pickling
-   and JSON serialization fail. The real value is available only through
-   `reveal_for_request()`, intended for building a provider request's authentication
-   header. An architecture test fails the build if it is called outside
-   `nova/core/secret_store.py` or `nova/ai/providers/`. Each reveal is logged by
-   secret *name* only.
+4. **`SecretValue` wrapper.** `str`, `repr` and formatting print `**********`; pickling,
+   copying and JSON serialization fail.
+   - **The value is not stored on the object.** It lives in a private module-level vault,
+     XOR-masked with a random one-time pad, keyed weakly by the `SecretValue` (the entry
+     disappears when the object is garbage collected). `vars()`, `dir()`, debuggers,
+     `gc.get_referents()` and `obj._value` find nothing.
+   - **Runtime caller check.** `reveal_for_request()` is the only way to the value, and it
+     refuses (`SecretAccessDeniedError`, logged by secret *name*) any caller whose module is
+     not `nova.ai.providers.*` or the secret store itself.
+   - **Architecture tests** (AST scan of `src/` and `tests/`) fail the build if anything
+     outside the secret store touches its internals (`_value`, `_VAULT`, `_SecretVault`,
+     `_is_approved_caller`, `REVEAL_APPROVED_PREFIXES`) by attribute, name, import or
+     string, and if `reveal_for_request` appears in `src/` outside the approved modules.
+   - Honest limit: Python has no true in-process isolation; malicious code running inside
+     NOVA could still extract a value. These measures stop accidental and casual misuse in
+     NOVA's own code; tests can widen the caller list only through an explicit fixture.
 5. **Redaction.** Every value loaded or saved is registered with the redactor, which masks
    it in all log output (including tracebacks and third-party messages), diagnostics and
    error text. Key-shaped tokens are masked even if never registered.
