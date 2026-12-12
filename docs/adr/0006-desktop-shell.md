@@ -1,0 +1,87 @@
+# ADR-0006: Desktop shell (M4)
+
+- **Status:** Accepted (M4)
+
+## Context
+
+M4 adds NOVA's desktop window: a black, crimson-accented shell with an animated core
+("orb"), a sidebar (Chat, Memory, Skills, Settings), a conversation panel, a system
+status panel, a text input with a voice-input control, and a tray icon. There is no AI,
+voice, screen or PC control yet. The core and kernel must stay independent of Qt, the
+default must remain zero network traffic, and shutdown must stay bounded.
+
+## Decision
+
+### Layers and threads
+
+```
+app.py (composition root; the only place that wires UI and core; keeps os._exit authority)
+ ├─ runtime/   Qt-free: runs core + kernel on a background thread
+ │    kernel_thread.py  own asyncio loop, bounded start/stop
+ │    ui_backend.py     turns core state into UI snapshots, runs UI commands
+ └─ ui/        PySide6 only; never imports nova.core, nova.app, nova.runtime or nova.modules
+      contracts.py   Backend protocol + frozen snapshot types (no Qt, no core imports)
+      bridge.py      moves snapshots onto the Qt GUI thread
+      viewmodels/    UI logic without Qt
+      widgets/ theme/ platform/ assets/
+```
+
+- Qt owns the main thread; the kernel runs on its own thread with its own asyncio loop.
+  No extra dependency (such as qasync) is needed and the kernel is unchanged.
+- The UI only sees `nova.ui.contracts`: immutable snapshots built from the real backend
+  state (health report, kernel diagnostics, connectivity) and a small `Backend` protocol
+  (preferences, latest status, status listener, window geometry, quit). Snapshots never
+  carry secret values or references to core objects.
+- Status reaches the GUI thread through queued Qt signals; commands reach the kernel
+  thread only through thread-safe calls.
+
+### Launch and exit
+
+`nova`, `nova --diagnose` and `nova --run` are unchanged. `nova --gui` starts the window.
+Exit codes of `nova --gui`: **0** clean shutdown, **1** stopped with problems (including
+the bounded forced exit when a worker thread is stuck at the deadline), **2** data folder
+unusable, **3** the GUI could not start (for example Qt cannot be loaded), **130** a
+second Ctrl+C in the console that started it.
+
+Closing the window **quits** NOVA (bounded shutdown as in ADR-0004). The tray icon offers
+Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
+
+### Window and look
+
+- Native Windows frame (minimize, maximize, close, snap and resize come from Windows); the
+  title bar is switched to dark where Windows supports it (`ui/platform/windows.py`,
+  ignored on failure).
+- Qt Widgets with custom painting; no QML.
+- Fonts: Segoe UI Variable (Windows; falls back to Segoe UI) for the interface; bundled
+  Space Grotesk (SIL OFL 1.1) for the wordmark and selected headings.
+- Icons: a small vendored subset of Lucide (ISC licence).
+- The orb's states come only from real backend state (starting, idle, degraded, error,
+  shutting down). There is no "thinking" or "speaking" state.
+
+### Scope guards (M4)
+
+- Chat is UI only and not saved; after each message a local system notice says that AI
+  functionality arrives in M5. No reply is ever simulated.
+- The microphone button only shows "Voice input arrives in a later milestone". It has no
+  listening state; PySide6-Essentials does not even include QtMultimedia.
+- UI preferences: `[ui] reduce_motion` and `tray_icon` only. Window geometry is stored in
+  NOVA's database (`ui:` keys), not in `QSettings` (which would use the Windows registry,
+  against ADR-0001).
+- No network classes in the UI; zero network traffic by default is unchanged.
+
+### Enforced by architecture tests
+
+- Core and kernel never import Qt; `nova.runtime` never imports Qt.
+- UI code imports only `nova.ui.*` from NOVA; `nova.ui.contracts` and
+  `nova.ui.viewmodels` do not import Qt.
+- Only `app.py` imports the UI; `nova.runtime` may import only `nova.ui.contracts`.
+- No QtMultimedia, QtWebEngine, QtNetwork or other device/network Qt modules, no
+  `QSettings`, and no audio or screen-capture libraries anywhere in `src`.
+- `ctypes` in the UI only under `nova/ui/platform`.
+
+## Consequences
+
+- The UI can be tested without Qt (view-models, contracts) and with Qt (widgets), and the
+  runtime without Qt. Windows CI is the primary GUI test environment; elsewhere GUI tests
+  skip cleanly when Qt's system libraries are missing, but CI makes them mandatory.
+- Single-instance behaviour and a frameless window are deferred.
