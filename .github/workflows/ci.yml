@@ -11,8 +11,6 @@ jobs:
   check:
     runs-on: windows-latest
     timeout-minutes: 20
-    env:
-      NOVA_HOME: ${{ runner.temp }}\nova-home
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -32,5 +30,9 @@ jobs:
         run: uv run coverage report --fail-under=60
       - name: Launcher - nova
         run: uv run nova
+        env:
+          NOVA_HOME: ${{ runner.temp }}\nova-home
       - name: Launcher - nova --diagnose (must be all OK on Windows)
         run: uv run nova --diagnose
+        env:
+          NOVA_HOME: ${{ runner.temp }}\nova-home
