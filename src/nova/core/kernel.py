@@ -302,7 +302,7 @@ class Kernel:
             # here; only hand the work to the event loop.
             if signum == signal.SIGINT:
                 # A second Ctrl+C interrupts immediately (KeyboardInterrupt; `nova --run`
-                # then exits with 130).
+                # then ends the process in bounded time with exit code 130).
                 signal.signal(signal.SIGINT, signal.default_int_handler)
             self.request_shutdown(f"signal {signal.Signals(signum).name}")
 

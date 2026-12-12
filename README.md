@@ -50,9 +50,9 @@ in degraded mode. Code 2 means NOVA could not use its data folder.
 | Code | Meaning |
 |------|---------|
 | 0    | Clean shutdown. |
-| 1    | Stopped with problems (a module failed, a hook timed out, a task refused to stop, or the rare forced exit when a worker thread cannot be stopped); details in the log. |
+| 1    | Stopped with problems (a module failed, a hook timed out, a task refused to stop, or the rare forced exit when a worker thread is still stuck at the shutdown deadline); details in the log. |
 | 2    | NOVA could not use its data folder; nothing was started. |
-| 130  | A second Ctrl+C arrived during shutdown: NOVA stops waiting and exits at once (storage and log are still closed). |
+| 130  | A second Ctrl+C arrived during shutdown: NOVA stops waiting and exits within a few seconds, even if a worker thread is stuck (storage and log are flushed and closed first). |
 
 Shutdown always finishes within `[kernel] shutdown_timeout_s` (15 s by default). Only
 Ctrl+C can interrupt a shutdown; repeating SIGTERM or Ctrl+Break is ignored. See

@@ -23,7 +23,9 @@ import contextlib
 import logging
 import os
 import platform
+import signal
 import sys
+import threading
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
@@ -56,6 +58,9 @@ EXIT_INTERRUPTED = 130
 READY_LINE = "NOVA is running. Press Ctrl+C to stop."
 LOOP_CLOSE_TIMEOUT_S = 1.0
 FORCED_EXIT_STORAGE_TIMEOUT_S = 2.0
+# After a second Ctrl+C the process ends within this time no matter what (see
+# _arm_exit_watchdog): orderly cleanup normally finishes far sooner.
+INTERRUPT_EXIT_TIMEOUT_S = 5.0
 
 logger = logging.getLogger("nova.app")
 
@@ -443,28 +448,29 @@ async def _serve(kernel: Kernel, out: TextIO) -> ShutdownSummary:
 def _forced_exit(
     services: CoreServices,
     stuck: Sequence[str],
-    deadline_s: float,
+    why: str,
     hard_exit: Callable[[int], NoReturn] = os._exit,
+    code: int = EXIT_DEGRADED,
 ) -> NoReturn:
     """Exit although worker threads are still alive. ONLY called by ``run_headless``.
 
-    Precondition (checked by the caller): the shutdown deadline has passed and at least one
-    non-daemon worker thread is confirmed alive, so a normal exit would wait forever.
+    Preconditions (checked by the caller): at least one non-daemon worker thread is
+    confirmed alive, so a normal exit would wait forever, AND either the shutdown deadline
+    has passed (exit code 1) or the user pressed Ctrl+C a second time (exit code 130).
     Every write is already a committed SQLite transaction; storage is closed and the logs
     are flushed and closed before the process ends.
     """
     logger.critical(
-        "FORCED EXIT: %d worker thread(s) still running after the %gs shutdown deadline "
-        "would keep NOVA from exiting: %s",
+        "FORCED EXIT: %d worker thread(s) still running %s would keep NOVA from exiting: %s",
         len(stuck),
-        deadline_s,
+        why,
         "; ".join(stuck),
     )
     closed = services.storage.close(timeout=FORCED_EXIT_STORAGE_TIMEOUT_S)
     logger.critical(
         "FORCED EXIT: storage %s; exiting with code %d",
         "closed" if closed else "NOT closed (committed data is safe)",
-        EXIT_DEGRADED,
+        code,
     )
     shutdown_logging()  # flushes and closes the log file
     with contextlib.suppress(Exception):
@@ -475,7 +481,83 @@ def _forced_exit(
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(Exception):
             stream.flush()
-    hard_exit(EXIT_DEGRADED)
+    hard_exit(code)
+
+
+_exit_watchdog: threading.Timer | None = None
+
+
+def _arm_exit_watchdog(timeout_s: float, hard_exit: Callable[[int], NoReturn]) -> None:
+    """Last resort after a second Ctrl+C: end the process after ``timeout_s`` regardless.
+
+    The orderly path (close storage, close the log, return or forced exit) normally ends
+    the process long before this fires. The watchdog covers what that path cannot: cleanup
+    itself blocking, or a thread the kernel does not know about keeping the interpreter
+    alive at exit. It is a daemon thread, so it never delays a normal exit. It takes no
+    locks (``os.write``, not logging): whatever is blocked may hold them. Every write is a
+    committed SQLite transaction, so committed data is safe even then.
+    """
+    global _exit_watchdog
+
+    def fire() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            os.write(2, f"{APP_NAME}: exit did not finish in time; forcing it now\n".encode())
+        hard_exit(EXIT_INTERRUPTED)
+
+    timer = threading.Timer(timeout_s, fire)
+    timer.name = "nova-exit-watchdog"
+    timer.daemon = True
+    timer.start()
+    _exit_watchdog = timer
+
+
+def disarm_exit_watchdog() -> None:
+    """For in-process tests only: a real process keeps the watchdog until it exits."""
+    global _exit_watchdog
+    if _exit_watchdog is not None:
+        _exit_watchdog.cancel()
+        _exit_watchdog = None
+
+
+def _after_second_interrupt(
+    kernel: Kernel,
+    services: CoreServices,
+    stream: TextIO,
+    hard_exit: Callable[[int], NoReturn],
+) -> int:
+    """A second Ctrl+C during shutdown: end the process now, in bounded time (code 130).
+
+    The event loop is already closed (leftover tasks got a bounded 1 s). Then:
+
+    * the exit watchdog is armed (``INTERRUPT_EXIT_TIMEOUT_S``) as a hard upper bound;
+    * further Ctrl+C presses are ignored so they cannot interrupt the cleanup below;
+    * if a worker thread is still running, Python would wait for it forever at exit, so
+      storage and the log are closed and the process is forced to exit with 130;
+    * otherwise this returns 130 and the caller closes storage and the log as usual.
+    """
+    _arm_exit_watchdog(INTERRUPT_EXIT_TIMEOUT_S, hard_exit)
+    previous = _ignore_sigint()
+    try:
+        logger.warning("Interrupted again during shutdown (second Ctrl+C); stopping now")
+        print(f"{APP_NAME} interrupted.", file=stream, flush=True)
+        stuck = kernel.busy_threads_blocking_exit()
+        if stuck:
+            _forced_exit(services, stuck, "after a second Ctrl+C", hard_exit, EXIT_INTERRUPTED)
+        return EXIT_INTERRUPTED
+    finally:
+        _restore_sigint(previous)
+
+
+def _ignore_sigint() -> Any:
+    with contextlib.suppress(ValueError, OSError):  # ValueError: not the main thread
+        return signal.signal(signal.SIGINT, signal.SIG_IGN)
+    return None
+
+
+def _restore_sigint(previous: Any) -> None:
+    if previous is not None:
+        with contextlib.suppress(ValueError, OSError, TypeError):
+            signal.signal(signal.SIGINT, previous)
 
 
 def run_headless(
@@ -494,8 +576,10 @@ def run_headless(
       task refused to stop, or the bounded forced exit after the shutdown deadline).
     * 2 (``EXIT_FATAL``): the data folder is unusable; nothing was started.
     * 130 (``EXIT_INTERRUPTED``, 128 + SIGINT): a second Ctrl+C arrived while shutting
-      down. The kernel stops waiting, storage and logging are still closed (``finally``).
-      Repeated SIGTERM / Ctrl+Break are ignored: shutdown is bounded anyway.
+      down. The process ends within a bounded time even if a worker thread is stuck
+      (forced exit, still code 130); storage and the log are flushed and closed first.
+      See ``_after_second_interrupt``. Repeated SIGTERM / Ctrl+Break are ignored:
+      shutdown is bounded anyway.
     """
     stream = sys.stdout if out is None else out
     try:
@@ -508,15 +592,12 @@ def run_headless(
         try:
             summary = run_event_loop(lambda: _serve(kernel, stream))
         except KeyboardInterrupt:
-            logger.warning("Interrupted again during shutdown; stopping without waiting")
-            print(f"{APP_NAME} interrupted.", file=stream, flush=True)
-            return EXIT_INTERRUPTED
+            return _after_second_interrupt(kernel, services, stream, hard_exit)
         # Re-check after the loop has closed: are threads still alive *now*?
         stuck = kernel.busy_threads_blocking_exit()
         if summary.deadline_exceeded and stuck:
-            _forced_exit(
-                services, stuck, services.config.settings.kernel.shutdown_timeout_s, hard_exit
-            )
+            deadline_s = services.config.settings.kernel.shutdown_timeout_s
+            _forced_exit(services, stuck, f"after the {deadline_s:g}s shutdown deadline", hard_exit)
         failed = [s.name for s in kernel.modules.statuses() if s.state is ModuleState.FAILED]
         if summary.clean and not failed:
             print(f"{APP_NAME} stopped cleanly.", file=stream, flush=True)

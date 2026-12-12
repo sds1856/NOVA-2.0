@@ -9,9 +9,9 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, cast
 
 import pytest
 
@@ -38,6 +38,12 @@ class ForcedExit(Exception):  # noqa: N818 - stands in for os._exit in tests
 
 def fake_exit(code: int) -> NoReturn:
     raise ForcedExit(code)
+
+
+@pytest.fixture(autouse=True)
+def _disarm_exit_watchdog() -> Iterator[None]:
+    yield
+    app.disarm_exit_watchdog()
 
 
 @pytest.fixture
@@ -129,7 +135,10 @@ def test_forced_exit_closes_storage_and_flushes_logs_first(
     services.storage.set_setting("module:recorder:saved", True)
     with pytest.raises(ForcedExit) as info:
         app._forced_exit(  # pyright: ignore[reportPrivateUsage]
-            services, ["thread nova-worker_0 running x.y for 9.0s"], 15.0, fake_exit
+            services,
+            ["thread nova-worker_0 running x.y for 9.0s"],
+            "after the 15s shutdown deadline",
+            fake_exit,
         )
     assert info.value.code == app.EXIT_DEGRADED
     log = (nova_home / "logs" / "nova.log").read_text(encoding="utf-8")
@@ -160,7 +169,9 @@ def test_forced_exit_with_storage_held_by_a_stuck_thread(
     held.wait(5)
     try:
         with pytest.raises(ForcedExit):
-            app._forced_exit(services, ["t"], 1.0, fake_exit)  # pyright: ignore[reportPrivateUsage]
+            app._forced_exit(  # pyright: ignore[reportPrivateUsage]
+                services, ["t"], "after the 1s shutdown deadline", fake_exit
+            )
     finally:
         RELEASE.set()
         thread.join()
@@ -281,3 +292,72 @@ def test_exit_codes_are_defined_once_and_documented_consistently() -> None:
     adr = (repo / "docs" / "adr" / "0004-kernel-and-modules.md").read_text(encoding="utf-8")
     for code in codes.values():
         assert f"**{code}**" in adr
+
+
+@posix_only
+def test_second_ctrl_c_forces_exit_130_when_a_worker_thread_is_stuck(
+    nova_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_KERNEL__SHUTDOWN_TIMEOUT_S", "60")  # deadline never reached
+    closed: list[bool] = []
+    real_close = Storage.close
+
+    def spy_close(self: Storage, timeout: float | None = None) -> bool:
+        result = real_close(self, timeout)
+        closed.append(result)
+        return result
+
+    monkeypatch.setattr(Storage, "close", spy_close)
+    before = signal.getsignal(signal.SIGINT)
+    out = io.StringIO()
+    send_sigint_when_ready(out, delay=0.3)  # first Ctrl+C: waits for the stuck thread
+    send_sigint_when_ready(out, delay=1.0)  # second Ctrl+C
+    start = time.monotonic()
+    try:
+        with pytest.raises(ForcedExit) as info:
+            app.run_headless(modules=[Recorder, StuckThread], out=out, hard_exit=fake_exit)
+    finally:
+        RELEASE.set()
+    assert info.value.code == app.EXIT_INTERRUPTED == 130
+    assert time.monotonic() - start < 10  # not the 60 s shutdown deadline
+    assert closed[0] is True  # storage closed BEFORE the forced exit
+    assert "NOVA 2.0 interrupted." in out.getvalue()
+    log = (nova_home / "logs" / "nova.log").read_text(encoding="utf-8")  # flushed + closed
+    assert "FORCED EXIT: 1 worker thread(s) still running after a second Ctrl+C" in log
+    assert "FORCED EXIT: storage closed; exiting with code 130" in log
+    assert signal.getsignal(signal.SIGINT) is before  # Ctrl+C handling restored
+    reopened = Storage.open(nova_home / "data" / "nova.db", backups_dir=nova_home / "b")
+    try:
+        assert reopened.get_setting("module:recorder:started") is True
+        assert reopened.get_setting("module:recorder:stopped") is True  # written at stop
+        assert reopened.get_setting("module:stuck_thread:before_stuck") is True
+    finally:
+        reopened.close()
+
+
+def test_exit_watchdog_forces_exit_130_if_cleanup_never_finishes() -> None:
+    fired: list[int] = []
+    done = threading.Event()
+
+    def record(code: int) -> None:  # stands in for os._exit
+        fired.append(code)
+        done.set()
+
+    app._arm_exit_watchdog(0.05, cast("Callable[[int], NoReturn]", record))  # pyright: ignore[reportPrivateUsage]
+    assert done.wait(5)
+    assert fired == [app.EXIT_INTERRUPTED]
+
+
+def test_exit_watchdog_never_delays_or_fires_once_disarmed() -> None:
+    fired: list[int] = []
+
+    def record(code: int) -> None:
+        fired.append(code)
+
+    app._arm_exit_watchdog(0.2, cast("Callable[[int], NoReturn]", record))  # pyright: ignore[reportPrivateUsage]
+    watchdog = app._exit_watchdog  # pyright: ignore[reportPrivateUsage]
+    assert watchdog is not None
+    assert watchdog.daemon  # cannot keep the process alive
+    app.disarm_exit_watchdog()
+    time.sleep(0.4)
+    assert fired == []

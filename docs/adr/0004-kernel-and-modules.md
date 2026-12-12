@@ -74,16 +74,31 @@ Signals: Ctrl+C (SIGINT), SIGTERM and Ctrl+Break (SIGBREAK, Windows) request a g
 shutdown. The signal handler only schedules work on the event loop (no logging, no
 locks: it can interrupt code that holds a lock). After the first Ctrl+C the handler
 restores Python's default SIGINT handler, so a second Ctrl+C raises `KeyboardInterrupt`:
-`nova --run` stops waiting, still closes storage and the log, prints
-`NOVA 2.0 interrupted.` and exits with **130** (128 + SIGINT, the shell convention).
-Repeated SIGTERM or Ctrl+Break are ignored; the shutdown is bounded anyway. A second
-Ctrl+C never triggers the `os._exit()` path below (the deadline has not passed); if a
-worker thread is stuck in a call that never returns, Python still waits for it at exit,
-so the bounded way out in that case is to let the first shutdown reach its deadline.
+`nova --run` stops waiting, prints `NOVA 2.0 interrupted.` and **forces the process to
+exit with code 130** (128 + SIGINT, the shell convention) within a bounded time, even if
+a worker thread is stuck:
+
+1. The event loop is closed (leftover tasks get at most 1 s, async generators 1 s).
+2. An exit watchdog is armed (`INTERRUPT_EXIT_TIMEOUT_S`, 5 s) and further Ctrl+C presses
+   are ignored, so nothing can interrupt the cleanup.
+3. If a non-daemon worker thread is still alive, Python would wait for it forever: the
+   `os._exit()` path below runs at once (no deadline wait), storage and the log are
+   flushed and closed first, and the exit code is **130**.
+4. Otherwise `run_headless` returns 130 and storage and the log are closed as usual.
+5. If cleanup itself blocks (for example on a lock held by a stuck thread), or a thread
+   NOVA does not know about keeps the interpreter alive at exit, the watchdog (a daemon
+   thread) ends the process with `os._exit(130)` when it fires. It takes no locks and
+   cannot flush the log; every write is already a committed SQLite transaction, so
+   committed data is safe.
+
+So a second Ctrl+C always ends NOVA within about 2 s + 5 s. Repeated SIGTERM or
+Ctrl+Break are ignored: they do not interrupt the graceful shutdown, which is bounded by
+`shutdown_timeout_s` anyway.
 
 `nova --run` exit codes: **0** clean shutdown; **1** stopped with problems (module failed,
-hook timeout, task refused to stop, forced exit); **2** data folder unusable; **130**
-second Ctrl+C during shutdown. This extends the original M3 acceptance criterion
+hook timeout, task refused to stop, forced exit at the deadline); **2** data folder
+unusable; **130** second Ctrl+C during shutdown (including the forced exit it triggers
+when a worker thread is stuck). This extends the original M3 acceptance criterion
 ("0 when clean, 1 on problems") with the two cases it did not cover; the meaning of 0 and
 1 is unchanged.
 
@@ -93,16 +108,22 @@ Python cannot stop a thread. A worker thread that never returns (for example blo
 a driver call) is non-daemon, so Python would wait for it **forever** at exit. For that
 case only, `nova.app.run_headless` uses `os._exit()`:
 
-1. **Only after the shutdown deadline**: the kernel has waited for busy worker threads
-   until `shutdown_timeout_s` expired.
+1. **Only after the shutdown deadline, or after a second Ctrl+C**: the kernel has waited
+   for busy worker threads until `shutdown_timeout_s` expired, or the user explicitly
+   asked to stop now (then without waiting, and the exit code is 130).
 2. **Only when confirmed**: after the event loop has closed, the bootstrap re-checks that
    at least one non-daemon worker thread is still alive. A stuck *task* never triggers
    it (tasks are abandoned when the loop closes).
 3. **Data first**: storage is closed (waiting at most 2 s if the stuck thread holds the
    database; every write is already its own committed SQLite transaction, so committed
    data is safe either way), then the log is flushed and closed, then stdout/stderr are
-   flushed. Only then `os._exit(1)`.
-4. It is logged as `FORCED EXIT` with the thread names, and exit code 1 says "problems".
+   flushed. Only then `os._exit(1)` (deadline) or `os._exit(130)` (second Ctrl+C).
+4. It is logged as `FORCED EXIT` with the thread names and the reason. Exit code 1 says
+   "problems"; 130 says "interrupted by a second Ctrl+C".
+
+The only other `os._exit()` is the exit watchdog armed after a second Ctrl+C (step 5 in
+Signals above): a last resort that fires only if the orderly exit has not finished in
+time.
 
 The kernel itself never calls `os._exit`; an architecture test allows it only in
 `nova/app.py`. Subprocess tests on Linux (SIGINT, SIGTERM) and Windows CI (Ctrl+Break)

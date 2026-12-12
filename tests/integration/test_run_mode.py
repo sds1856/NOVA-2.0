@@ -6,8 +6,12 @@ SIGBREAK to a process started in its own process group). Each scenario checks:
 * the exit code and that the process exits within the shutdown deadline plus a margin;
 * data a module wrote at start AND at stop is in the database, which passes an
   integrity check;
-* the log has the shutdown summary; "FORCED EXIT" appears only in the stuck-thread case;
-* an atexit marker proves ``os._exit`` was used only in the stuck-thread case.
+* the log has the shutdown summary; "FORCED EXIT" appears only when a worker thread is
+  stuck;
+* an atexit marker proves ``os._exit`` was used only when a worker thread is stuck.
+
+The second-Ctrl+C tests (exit code 130) send a real Ctrl+C on both platforms: SIGINT on
+Linux, a console CTRL_C_EVENT on Windows (NOVA runs in its own hidden console).
 """
 
 from __future__ import annotations
@@ -37,10 +41,32 @@ IS_WINDOWS = sys.platform == "win32"
 STOP_SIGNAL_NAME = "SIGBREAK" if IS_WINDOWS else "SIGINT"
 
 
+# Sends CTRL_C_EVENT to every process attached to the console of process <pid> (NOVA and
+# its venv launcher, which ignores it) while ignoring it itself.
+WINDOWS_CTRL_C_HELPER = """
+import ctypes, sys
+k = ctypes.WinDLL("kernel32", use_last_error=True)
+k.FreeConsole()
+if not k.AttachConsole(int(sys.argv[1])):
+    sys.exit(f"AttachConsole failed: {ctypes.get_last_error()}")
+k.SetConsoleCtrlHandler(None, True)
+if not k.GenerateConsoleCtrlEvent(0, 0):
+    sys.exit(f"GenerateConsoleCtrlEvent failed: {ctypes.get_last_error()}")
+"""
+
+
 class NovaProcess:
     def __init__(
-        self, args: list[str], home: Path, extra_env: dict[str, str] | None = None
+        self,
+        args: list[str],
+        home: Path,
+        extra_env: dict[str, str] | None = None,
+        *,
+        own_console: bool = False,
     ) -> None:
+        """``own_console``: on Windows, run in a new (hidden) console so a real Ctrl+C can
+        be sent to it alone (see ``ctrl_c``). Otherwise, on Windows, NOVA gets its own
+        process group, which receives Ctrl+Break but ignores Ctrl+C."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("NOVA_")}
         env.update(
             {
@@ -53,8 +79,15 @@ class NovaProcess:
         )
         env.update(extra_env or {})
         flags = 0
-        if sys.platform == "win32":  # Ctrl+Break must reach only this process group
-            flags = subprocess.CREATE_NEW_PROCESS_GROUP
+        startupinfo = None
+        if sys.platform == "win32":
+            if own_console:  # Ctrl+C must reach only this console
+                flags = subprocess.CREATE_NEW_CONSOLE
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                startupinfo.wShowWindow = 0  # SW_HIDE
+            else:  # Ctrl+Break must reach only this process group
+                flags = subprocess.CREATE_NEW_PROCESS_GROUP
         self.home = home
         self.proc = subprocess.Popen(  # noqa: S603 - fixed arguments, our own interpreter
             [sys.executable, *args],
@@ -67,6 +100,7 @@ class NovaProcess:
             encoding="utf-8",
             errors="replace",
             creationflags=flags,
+            startupinfo=startupinfo,
         )
         self.lines: list[str] = []
         self._ready = threading.Event()
@@ -96,6 +130,26 @@ class NovaProcess:
             self.proc.send_signal(signal.CTRL_BREAK_EVENT)
         else:
             self.proc.send_signal(signal.SIGINT if sig is None else sig)
+        return sent
+
+    def ctrl_c(self) -> float:
+        """Send a real Ctrl+C; returns the time it was sent.
+
+        Linux: SIGINT. Windows: a helper process attaches to NOVA's own console and
+        generates CTRL_C_EVENT there, exactly what pressing Ctrl+C in that console does
+        (NOVA must have been started with ``own_console=True``).
+        """
+        sent = time.monotonic()
+        if sys.platform == "win32":
+            subprocess.run(  # noqa: S603 - fixed arguments, our own interpreter
+                [sys.executable, "-c", WINDOWS_CTRL_C_HELPER, str(self.proc.pid)],
+                check=True,
+                timeout=30,
+                capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        else:
+            self.proc.send_signal(signal.SIGINT)
         return sent
 
     def wait_exit(self, sent: float) -> tuple[int, float]:
@@ -218,14 +272,19 @@ LONG_STOP_ENV = {
     "NOVA_KERNEL__SHUTDOWN_TIMEOUT_S": "60",
     "NOVA_KERNEL__STOP_TIMEOUT_S": "30",
 }
+# After the second Ctrl+C: loop close (<= 2 s) + exit watchdog (5 s) is the hard bound.
+INTERRUPT_EXIT_BOUND_S = 2.0 + 5.0 + 3.0  # + slack for a slow CI machine
 
 
-def start_hanging_stop(tmp_path: Path, extra_env: dict[str, str]) -> tuple[NovaProcess, Path]:
+def start_scenario(
+    tmp_path: Path, scenario: str, extra_env: dict[str, str], *, own_console: bool = False
+) -> tuple[NovaProcess, Path]:
     marker = tmp_path / "atexit-marker.txt"
     nova = NovaProcess(
-        ["-m", "tests.fixtures.run_harness", "hanging_stop", str(marker)],
+        ["-m", "tests.fixtures.run_harness", scenario, str(marker)],
         tmp_path / "home",
         extra_env,
+        own_console=own_console,
     )
     nova.wait_ready()
     time.sleep(0.3)
@@ -242,30 +301,53 @@ def wait_for_log(nova: NovaProcess, text: str, timeout: float = 20.0) -> None:
     pytest.fail(f"log never showed {text!r}:\n{nova.output}")
 
 
-@pytest.mark.skipif(IS_WINDOWS, reason="a console Ctrl+C cannot be sent to one process on CI")
+def press_ctrl_c_twice(nova: NovaProcess) -> tuple[int, float]:
+    nova.ctrl_c()
+    wait_for_log(nova, "Shutdown requested (signal SIGINT)")  # graceful shutdown started
+    time.sleep(0.5)  # now held up (hanging stop() / stuck worker thread)
+    return nova.wait_exit(nova.ctrl_c())
+
+
 def test_second_ctrl_c_interrupts_shutdown_with_exit_130(tmp_path: Path) -> None:
-    nova, marker = start_hanging_stop(tmp_path, LONG_STOP_ENV)
-    nova.interrupt(signal.SIGINT)
-    wait_for_log(nova, "Shutdown requested")  # first Ctrl+C: graceful shutdown under way
-    time.sleep(0.3)  # now stuck in the hanging stop() (up to 30 s)
-    code, elapsed = nova.wait_exit(nova.interrupt(signal.SIGINT))
+    nova, marker = start_scenario(tmp_path, "hanging_stop", LONG_STOP_ENV, own_console=True)
+    code, elapsed = press_ctrl_c_twice(nova)
     assert code == 130, nova.output
-    assert elapsed < 5.0  # did not wait for the 30 s stop timeout
+    assert elapsed < INTERRUPT_EXIT_BOUND_S  # did not wait for the 30 s stop timeout
     assert "NOVA 2.0 interrupted." in nova.output
     assert "stopped cleanly" not in nova.output
-    assert marker.exists()  # normal interpreter exit, no os._exit
-    assert "Interrupted again during shutdown" in nova.log()  # log flushed and closed
-    assert "FORCED EXIT" not in nova.log()
+    assert marker.exists()  # nothing stuck: normal interpreter exit, no os._exit
+    log = nova.log()
+    assert "Interrupted again during shutdown (second Ctrl+C)" in log  # log flushed
+    assert "FORCED EXIT" not in log
     data = nova.settings()  # database intact (integrity check) and data kept
     assert data["module:recorder:started"] is True
     assert data["module:recorder:runs"] == 1
+
+
+def test_second_ctrl_c_forces_bounded_exit_130_with_stuck_thread_and_no_data_loss(
+    tmp_path: Path,
+) -> None:
+    # Deadline 60 s: without the second Ctrl+C NOVA would wait a minute for the thread,
+    # and without the forced exit Python would wait for it forever.
+    env = {"NOVA_KERNEL__SHUTDOWN_TIMEOUT_S": "60"}
+    nova, marker = start_scenario(tmp_path, "stuck_thread", env, own_console=True)
+    code, elapsed = press_ctrl_c_twice(nova)
+    assert code == 130, nova.output
+    assert elapsed < INTERRUPT_EXIT_BOUND_S
+    assert "NOVA 2.0 interrupted." in nova.output
+    assert not marker.exists()  # os._exit skipped atexit: forced exit really happened
+    log = nova.log()  # storage and log were flushed and closed before os._exit
+    assert "FORCED EXIT: 1 worker thread(s) still running after a second Ctrl+C" in log
+    assert "FORCED EXIT: storage closed; exiting with code 130" in log
+    assert_recorder_data_saved(nova)  # incl. the value written during shutdown
+    assert nova.settings()["module:stuck_thread:before_stuck"] is True
 
 
 def test_repeated_break_or_sigterm_is_ignored_and_shutdown_stays_bounded(
     tmp_path: Path,
 ) -> None:
     env = {"NOVA_KERNEL__SHUTDOWN_TIMEOUT_S": "60", "NOVA_KERNEL__STOP_TIMEOUT_S": "2"}
-    nova, marker = start_hanging_stop(tmp_path, env)
+    nova, marker = start_scenario(tmp_path, "hanging_stop", env)
     repeat = None if IS_WINDOWS else signal.SIGTERM  # Windows: Ctrl+Break twice
     sent = nova.interrupt(repeat)
     wait_for_log(nova, "Shutdown requested")
