@@ -246,3 +246,38 @@ async def test_diagnostics(rig: Rig) -> None:
     assert diag.supervisor.max_workers == 4
     assert diag.bus.published >= 2
     assert diag.warnings == ()
+
+
+async def test_deadline_reached_with_a_coarse_clock(rig: Rig) -> None:
+    """Regression (seen on Windows CI): with a coarse clock the thread wait ends exactly
+    AT the deadline. That must still count as reached, or the forced exit is skipped and
+    the process hangs at exit waiting for the stuck thread."""
+
+    def coarse_clock() -> float:
+        step = 0.25
+        return int(time.monotonic() / step) * step
+
+    async def start_stuck(ctx: ModuleContext) -> None:
+        async def block() -> None:
+            await ctx.run_blocking(RELEASE.wait, name="never_returns")
+
+        ctx.spawn(block(), "blocker")
+
+    settings = NovaSettings.model_validate(
+        {"kernel": {"start_timeout_s": 0.5, "stop_timeout_s": 0.25, "shutdown_timeout_s": 1}}
+    )
+    kernel = Kernel(
+        settings=settings,
+        storage=rig.storage,
+        connectivity=ConnectivityMonitor(),
+        health=rig.health,
+        modules=[make_module("stuck", start=start_stuck)],
+        clock=coarse_clock,
+    )
+    rig.kernels.append(kernel)
+    await kernel.start()
+    await asyncio.sleep(0.05)
+    summary = await kernel.stop("test")
+    assert summary.threads.blocks_exit
+    assert summary.deadline_exceeded
+    assert "  problem: the shutdown deadline was reached" in summary.lines()

@@ -115,3 +115,24 @@ def test_ordinary_text_is_untouched(r: Redactor, text: str) -> None:
 
 def test_empty_text(r: Redactor) -> None:
     assert r.redact("") == ""
+
+
+def test_redact_is_reentrant_on_the_same_thread() -> None:
+    """Regression: a GC finalizer that logs while redact() holds the lock (same thread)
+    re-enters redact(). With a non-reentrant lock that deadlocked the whole process."""
+    import threading
+
+    redactor = Redactor()
+    redactor.register("reentrant-secret-123456", "k")
+    result: list[str] = []
+
+    def nested() -> None:
+        with redactor._lock:  # pyright: ignore[reportPrivateUsage] - simulate "held"
+            result.append(redactor.redact("x reentrant-secret-123456"))
+            result.append(str(redactor.contains_secret("reentrant-secret-123456")))
+
+    thread = threading.Thread(target=nested, daemon=True)
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive(), "redact() deadlocked when re-entered on the same thread"
+    assert result == ["x [REDACTED:k]", "True"]

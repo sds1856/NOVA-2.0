@@ -205,14 +205,24 @@ class Kernel:
     # ------------------------------------------------------------------ shutdown
 
     def request_shutdown(self, reason: str = "requested") -> None:
-        """Ask the kernel to shut down. Safe from any thread and from signal handlers."""
+        """Ask the kernel to shut down. Safe from any thread and from signal handlers.
+
+        Does no logging and takes no locks itself: the event loop logs the request.
+        """
         if not self._shutdown_reason:
             self._shutdown_reason = reason
-        loop, event = self._loop, self._shutdown_event
-        if loop is None or event is None or loop.is_closed():
+        loop = self._loop
+        if loop is None or loop.is_closed():
             return
         with contextlib.suppress(RuntimeError):  # loop closing
-            loop.call_soon_threadsafe(event.set)
+            loop.call_soon_threadsafe(self._on_shutdown_request, reason)
+
+    def _on_shutdown_request(self, reason: str) -> None:
+        event = self._shutdown_event
+        if event is None or event.is_set():
+            return
+        logger.info("Shutdown requested (%s)", reason)
+        event.set()
 
     async def run_until_shutdown(self) -> ShutdownSummary:
         event = self._bind_loop()
@@ -267,7 +277,9 @@ class Kernel:
             tasks=tasks,  # includes any module task that refused earlier
             threads=threads,
             events_dropped=self.bus.stats().dropped,
-            deadline_exceeded=end > deadline,
+            # ">=": wait_for_threads() returns exactly at the deadline, and Windows' coarse
+            # monotonic clock (~15.6 ms ticks) often reads exactly the deadline value.
+            deadline_exceeded=end >= deadline,
         )
 
     # ------------------------------------------------------------------ signals
@@ -285,13 +297,13 @@ class Kernel:
         previous: dict[int, object] = {}
 
         def handler(signum: int, frame: FrameType | None) -> None:
-            name = signal.Signals(signum).name
+            # Runs between two bytecodes of whatever the main thread was doing, possibly
+            # while it holds a lock (e.g. inside logging). So: no logging and no locks
+            # here; only hand the work to the event loop.
             if signum == signal.SIGINT:
                 # A second Ctrl+C interrupts immediately (KeyboardInterrupt).
                 signal.signal(signal.SIGINT, signal.default_int_handler)
-            if not self._shutdown_reason:
-                logger.info("Received %s; shutting down", name)
-            self.request_shutdown(f"signal {name}")
+            self.request_shutdown(f"signal {signal.Signals(signum).name}")
 
         for sig in wanted:
             previous[sig] = signal.signal(sig, handler)

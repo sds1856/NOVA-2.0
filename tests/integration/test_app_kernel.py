@@ -80,9 +80,12 @@ def test_main_run_and_diagnose_are_exclusive(capsys: pytest.CaptureFixture[str])
 
 
 def test_run_with_modules(nova_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert app.run(diagnose=True, modules=[Recorder]) == app.EXIT_DEGRADED  # no keyring here
+    code = app.run(diagnose=True, modules=[Recorder])
     out = capsys.readouterr().out
-    assert "recorder" in out
+    # OK on Windows (real Credential Manager), DEGRADED elsewhere (no secure backend)
+    assert code == (app.EXIT_OK if "Overall: OK" in out else app.EXIT_DEGRADED)
+    assert "[STOPPED ] recorder 0.1.0" in out
+    assert "[OK      ] modules: 1 stopped" in out
 
 
 # ---------------------------------------------------------------- event loop runner
