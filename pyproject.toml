@@ -79,3 +79,13 @@ markers = [
     "live: calls a real external service; never run in CI (opt-in, from M6).",
     "windows: needs real Windows services (e.g. Credential Manager); skipped elsewhere.",
 ]
+
+# ---------------------------------------------------------------- Coverage
+[tool.coverage.run]
+source = ["nova"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
