@@ -57,7 +57,7 @@ def test_no_provider_names_in_core() -> None:
 
 
 def test_reveal_for_request_only_in_approved_places() -> None:
-    offenders = []
+    offenders: list[str] = []
     for path in python_files(SRC):
         if any(path == allowed or allowed in path.parents for allowed in REVEAL_ALLOWED):
             continue
