@@ -1,0 +1,104 @@
+"""Shared test fixtures.
+
+* Every test gets its own temporary ``NOVA_HOME``, so tests never touch the real
+  ``%LOCALAPPDATA%\\NOVA``.
+* A network guard records any connection or DNS lookup that is not loopback and fails
+  the test. NOVA must make no hidden network calls.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nova.core.redaction import REDACTOR
+
+_LOCAL_NAMES = {"localhost", "localhost.localdomain", ""}
+
+
+def _is_loopback_host(host: object) -> bool:
+    if host is None:
+        return True
+    if isinstance(host, bytes):
+        host = host.decode(errors="replace")
+    if not isinstance(host, str):
+        return False
+    if host.lower() in _LOCAL_NAMES:
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+
+class NetworkGuard:
+    def __init__(self) -> None:
+        self.blocked: list[str] = []
+
+    def check_address(self, family: int, address: Any) -> None:
+        if family == getattr(socket, "AF_UNIX", object()):
+            return
+        host: object = address
+        if isinstance(address, tuple):
+            items: tuple[object, ...] = address  # pyright: ignore[reportUnknownVariableType]
+            host = items[0] if items else None
+        if not _is_loopback_host(host):
+            self.blocked.append(f"connect {address!r}")
+            raise OSError(f"network guard: blocked connection to {address!r}")
+
+    def check_lookup(self, host: Any) -> None:
+        if not _is_loopback_host(host):
+            self.blocked.append(f"dns {host!r}")
+            raise socket.gaierror(f"network guard: blocked DNS lookup of {host!r}")
+
+
+@pytest.fixture(autouse=True)
+def network_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[NetworkGuard]:
+    guard = NetworkGuard()
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+    real_getaddrinfo = socket.getaddrinfo
+
+    def connect(self: socket.socket, address: Any) -> None:
+        guard.check_address(self.family, address)
+        return real_connect(self, address)
+
+    def connect_ex(self: socket.socket, address: Any) -> int:
+        guard.check_address(self.family, address)
+        return real_connect_ex(self, address)
+
+    def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        guard.check_lookup(host)
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    yield guard
+    assert not guard.blocked, f"Unexpected network access: {guard.blocked}"
+
+
+@pytest.fixture(autouse=True)
+def nova_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "nova-home"
+    monkeypatch.setenv("NOVA_HOME", str(home))
+    # Never let a developer's real environment change test results.
+    import os
+
+    for key in list(os.environ):
+        if key.startswith("NOVA_") and key != "NOVA_HOME":
+            monkeypatch.delenv(key)
+    monkeypatch.delenv("PYTHON_KEYRING_BACKEND", raising=False)
+    return home
+
+
+@pytest.fixture(autouse=True)
+def _clean_redactor() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
+    REDACTOR.clear()
+    yield
+    REDACTOR.clear()
