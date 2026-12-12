@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+import sqlite3
+import threading
+from pathlib import Path
+
+import pytest
+
+from nova.core.errors import SchemaTooNewError, StorageError
+from nova.core.migrations import LATEST_VERSION
+from nova.core.redaction import REDACTOR
+from nova.core.secret_store import SecretValue
+from nova.core.storage import Storage
+
+
+def open_db(tmp_path: Path, **kwargs: object) -> Storage:
+    return Storage.open(
+        tmp_path / "data" / "nova.db",
+        backups_dir=tmp_path / "data" / "backups",
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+class TestOpen:
+    def test_fresh_database(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+        try:
+            assert db.schema_version == LATEST_VERSION
+            assert db.migration.from_version == 0
+            assert db.migration.backup is None  # nothing to back up on a fresh install
+            assert db.recovered_from is None
+            assert not db.is_in_memory
+            assert db.path == tmp_path / "data" / "nova.db"
+            assert db.integrity_check() == "ok"
+            install_id = db.get_meta("install_id")
+            assert install_id is not None
+            assert len(install_id) == 36
+            assert db.get_meta("missing") is None
+        finally:
+            db.close()
+
+    def test_pragmas(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+        try:
+            conn = db._conn  # pyright: ignore[reportPrivateUsage]
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+            assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+            assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+        finally:
+            db.close()
+
+    def test_reopen_is_a_no_op_and_keeps_data(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+        db.set_setting("ui.theme", "dark")
+        install_id = db.get_meta("install_id")
+        db.close()
+        db2 = open_db(tmp_path)
+        try:
+            assert not db2.migration.migrated
+            assert db2.get_setting("ui.theme") == "dark"
+            assert db2.get_meta("install_id") == install_id
+        finally:
+            db2.close()
+
+    def test_unicode_path(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path / "Ünïcødé folder")
+        db.close()
+
+    def test_data_folder_blocked_by_a_file(self, tmp_path: Path) -> None:
+        (tmp_path / "data").write_text("x", encoding="utf-8")
+        with pytest.raises(StorageError, match="Cannot create the data folder"):
+            open_db(tmp_path)
+
+    def test_database_path_is_a_folder(self, tmp_path: Path) -> None:
+        (tmp_path / "data" / "nova.db").mkdir(parents=True)
+        with pytest.raises(StorageError, match="Cannot open the database"):
+            open_db(tmp_path)
+
+    def test_locked_database_fails_clearly(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+        db.close()
+        blocker = sqlite3.connect(tmp_path / "data" / "nova.db", isolation_level=None)
+        blocker.execute("PRAGMA journal_mode = DELETE")
+        blocker.execute("BEGIN EXCLUSIVE")
+        try:
+            with pytest.raises(StorageError):
+                open_db(tmp_path, busy_timeout_ms=100)
+        finally:
+            blocker.execute("ROLLBACK")
+            blocker.close()
+
+
+class TestCorruption:
+    def test_garbage_file_is_renamed_never_deleted(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "data" / "nova.db"
+        db_path.parent.mkdir(parents=True)
+        garbage = b"this is definitely not a sqlite database" * 100
+        db_path.write_bytes(garbage)
+        db = open_db(tmp_path)
+        try:
+            assert db.recovered_from is not None
+            assert db.recovered_from.name.startswith("nova.db.corrupt-")
+            assert db.recovered_from.read_bytes() == garbage  # original kept intact
+            assert db.schema_version == LATEST_VERSION
+        finally:
+            db.close()
+
+    def test_damaged_pages_detected(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+        for i in range(300):
+            db.set_setting(f"k{i}", "v" * 200)
+        db.close()
+        db_path = tmp_path / "data" / "nova.db"
+        for side in ("-wal", "-shm"):
+            Path(str(db_path) + side).unlink(missing_ok=True)
+        raw = bytearray(db_path.read_bytes())
+        raw[4096 * 2 : 4096 * 4] = b"\xff" * (4096 * 2)  # smash pages 3-4
+        db_path.write_bytes(bytes(raw))
+        db2 = open_db(tmp_path)
+        try:
+            assert db2.recovered_from is not None
+            assert db2.get_setting("k1") is None  # fresh database
+        finally:
+            db2.close()
+
+
+class TestSchemaTooNew:
+    def test_newer_database_is_refused_and_untouched(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+        db.close()
+        db_path = tmp_path / "data" / "nova.db"
+        conn = sqlite3.connect(db_path)
+        conn.execute("PRAGMA user_version = 99")
+        conn.close()
+        before = db_path.read_bytes()
+        with pytest.raises(SchemaTooNewError) as exc:
+            open_db(tmp_path)
+        assert "newer version" in exc.value.message
+        assert db_path.read_bytes() == before
+
+
+class TestSettings:
+    @pytest.fixture
+    def db(self, tmp_path: Path) -> Storage:
+        return open_db(tmp_path)
+
+    def test_round_trip_json_values(self, db: Storage) -> None:
+        values: dict[str, object] = {
+            "s": "héllo ✓",
+            "i": 42,
+            "f": 1.5,
+            "b": True,
+            "n": None,
+            "l": [1, "two"],
+            "d": {"a": {"b": []}},
+        }
+        for key, value in values.items():
+            db.set_setting(key, value)
+        for key, value in values.items():
+            assert db.get_setting(key) == value
+        assert db.get_setting("missing", "fallback") == "fallback"
+        db.set_setting("s", "updated")
+        assert db.get_setting("s") == "updated"
+        assert db.delete_setting("s") is True
+        assert db.delete_setting("s") is False
+
+    def test_sql_injection_is_inert(self, db: Storage) -> None:
+        nasty = "x'); DROP TABLE settings; --"
+        db.set_setting(nasty, nasty)
+        assert db.get_setting(nasty) == nasty
+        assert db.get_setting("other", 1) == 1  # table still exists
+
+    def test_non_json_values_rejected(self, db: Storage) -> None:
+        with pytest.raises(StorageError, match="not a plain JSON value"):
+            db.set_setting("x", object())
+        with pytest.raises(StorageError):
+            db.set_setting("x", float("nan"))
+
+    def test_secret_value_object_rejected(self, db: Storage) -> None:
+        with pytest.raises(StorageError):
+            db.set_setting("x", SecretValue("provider/demo", "dummy-key-123456789"))
+
+    def test_registered_secret_text_rejected(self, db: Storage) -> None:
+        REDACTOR.register("dummy-registered-key-987654321", "provider/demo")
+        with pytest.raises(StorageError, match="contains a secret"):
+            db.set_setting("note", "my key is dummy-registered-key-987654321")
+        with pytest.raises(StorageError, match="contains a secret"):
+            db.set_setting("note", {"nested": ["gsk_" + "A" * 40]})
+
+    def test_concurrent_writers(self, db: Storage) -> None:
+        def worker(n: int) -> None:
+            for i in range(50):
+                db.set_setting(f"t{n}.{i}", i)
+
+        threads = [threading.Thread(target=worker, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert db.get_setting("t3.49") == 49
+
+    def test_closed_database_raises_storage_error(self, db: Storage) -> None:
+        db.close()
+        with pytest.raises((StorageError, sqlite3.ProgrammingError)):
+            db.get_setting("x")
+
+
+class TestSecretIndex:
+    def test_names_only(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+        db.record_secret("provider/b")
+        db.record_secret("provider/a")
+        db.record_secret("provider/a")
+        assert db.list_secrets() == ["provider/a", "provider/b"]
+        db.remove_secret("provider/a")
+        assert db.list_secrets() == ["provider/b"]
+        db.close()
+
+
+class TestInMemory:
+    def test_in_memory_fallback(self) -> None:
+        db = Storage.in_memory()
+        assert db.is_in_memory
+        assert db.path is None
+        db.set_setting("a", 1)
+        assert db.get_setting("a") == 1
+        assert db.schema_version == LATEST_VERSION
+        db.close()
