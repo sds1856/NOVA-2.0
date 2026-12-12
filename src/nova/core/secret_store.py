@@ -7,9 +7,13 @@
   or ``PYTHON_KEYRING_BACKEND``, is refused. NOVA then reports that secure storage is
   unavailable and **saves nothing anywhere**.
 * Secret values are returned as :class:`SecretValue`, which never prints its value and
-  does not even hold it as an attribute (values live, masked, in a private vault). The
-  one way to read it is :meth:`SecretValue.reveal_for_request`, which refuses callers
-  outside ``nova.ai.providers`` at runtime and is also restricted by architecture tests.
+  does not hold it as an attribute (values sit, XOR-obfuscated, in a private in-memory
+  vault; this is obfuscation, not encryption). The one way to read a value is
+  :meth:`SecretValue.reveal_for_request`. A runtime caller check refuses callers outside
+  ``nova.ai.providers`` as a **misuse guard, not a security boundary**: it can be spoofed.
+  The architecture tests are what keep NOVA's own code from touching secret internals.
+* Real protection of stored secrets comes from Windows Credential Manager. Inside the
+  running process, Python offers no isolation: code running in NOVA can read any value.
 * Every loaded or saved value is registered with the redactor, so it is masked in logs.
 * Only secret *names* are recorded locally (in the database's ``secret_index``).
 """
@@ -46,8 +50,11 @@ APPROVED_BACKEND = "keyring.backends.Windows.WinVaultKeyring"
 
 
 # Modules allowed to call SecretValue.reveal_for_request(), checked at call time.
-# Read only by this module; an architecture test forbids references anywhere else in
-# NOVA (tests may widen it with pytest's monkeypatch).
+# MISUSE GUARD ONLY, not a security boundary: the check trusts the calling frame's
+# ``__name__`` global, which Python code can set to anything (see
+# tests/unit/test_secret_store.py::TestDocumentedLimitations). Read only by this module;
+# an architecture test forbids references anywhere else in NOVA (tests may widen it with
+# pytest's monkeypatch).
 REVEAL_APPROVED_PREFIXES: tuple[str, ...] = ("nova.ai.providers.",)
 
 
@@ -58,17 +65,23 @@ def _is_approved_caller(module: str) -> bool:
 
 
 class _SecretVault:
-    """Holds secret values *outside* the SecretValue objects, masked at rest.
+    """Holds secret values *outside* the SecretValue objects, obfuscated in memory.
+
+    What it does:
 
     * A SecretValue has no attribute containing its value, so ``vars()``, ``dir()``,
-      debuggers, ``gc.get_referents()`` and accidental ``obj._value`` access find nothing.
-    * Stored bytes are XOR-masked with a random one-time pad, so the plaintext is not kept
-      in this store's memory between uses.
+      debuggers, ``gc.get_referents(obj)`` and accidental ``obj._value`` access find nothing.
+    * Each value is XORed with random bytes and the result is stored **together with those
+      random bytes** in the same entry. This only keeps the plaintext out of casual view
+      (for example a string search of a memory dump). It is **obfuscation, not encryption**,
+      and gives **no cryptographic protection**: anyone able to inspect this private
+      vault can recover every value by XORing the two halves of an entry.
     * Entries disappear automatically when their SecretValue is garbage collected.
 
-    Limitation: Python offers no true in-process isolation. Code running inside NOVA could
-    still dig the value out (for example via this private object); the architecture tests
-    forbid that in NOVA's code, and ADR-0002 documents the limit.
+    What it does not do: protect secrets from code running inside the NOVA process.
+    Python has no in-process isolation. The architecture tests forbid NOVA's own code from
+    touching this object; ADR-0002 documents the limit. Real at-rest protection of stored
+    secrets is Windows Credential Manager's job.
     """
 
     def __init__(self) -> None:
@@ -116,9 +129,13 @@ class SecretValue:
         """Return the real value, only to authenticate an outgoing provider request.
 
         Allowed callers: AI provider adapters (``nova.ai.providers.*``) and this module.
-        Any other caller gets :class:`SecretAccessDeniedError`. The check uses the calling
-        module's name; it stops accidental misuse, while the architecture tests stop
-        deliberate misuse in NOVA's own code.
+        Any other caller gets :class:`SecretAccessDeniedError`.
+
+        This caller check is a **misuse guard, not a security boundary or sandbox.** It
+        reads the calling frame's ``__name__`` global, which any Python code can set
+        (for example ``exec(code, {"__name__": "nova.ai.providers.x"})``), so it only
+        catches honest mistakes, such as UI or core code calling this by accident.
+        Enforcement for NOVA's own code is the static architecture tests.
         """
         frame = inspect.currentframe()
         caller = frame.f_back if frame is not None else None

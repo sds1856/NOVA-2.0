@@ -151,7 +151,7 @@ class TestVault:
         assert all(KEY not in name for name in dir(s))
         assert KEY not in repr(gc.get_referents(s))
 
-    def test_vault_keeps_values_masked(self) -> None:
+    def test_vault_obfuscates_values_in_memory(self) -> None:
         from nova.core import secret_store
 
         s = SecretValue("provider/demo", KEY)
@@ -191,6 +191,36 @@ class TestVault:
             copy.copy(SecretValue("provider/demo", KEY))
         with pytest.raises(TypeError):
             copy.deepcopy(SecretValue("provider/demo", KEY))
+
+
+class TestDocumentedLimitations:
+    """These tests PASS by demonstrating limits that ADR-0002 documents.
+
+    They exist so the limits are explicit and stay true to the docs: if one of them
+    ever starts failing, the implementation changed and ADR-0002 must be revisited.
+    """
+
+    def test_caller_check_is_a_misuse_guard_not_a_security_boundary(self) -> None:
+        """Any code can forge the module name the caller check trusts."""
+        s = SecretValue("provider/demo", KEY)
+        with pytest.raises(SecretAccessDeniedError):
+            s.reveal_for_request()  # honest call from an unapproved module: blocked
+        # The same unapproved code, pretending to be a provider adapter: allowed.
+        forged_globals: dict[str, object] = {
+            "__name__": "nova.ai.providers.forged_by_any_code",
+            "secret": s,
+        }
+        exec("stolen = secret.reveal_for_request()", forged_globals)  # noqa: S102
+        assert forged_globals["stolen"] == KEY
+
+    def test_vault_is_obfuscation_not_encryption(self) -> None:
+        """Anyone who can inspect the private vault can recover the value without a key."""
+        from nova.core import secret_store
+
+        s = SecretValue("provider/demo", KEY)
+        masked, pad = secret_store._VAULT._entries[s]  # pyright: ignore[reportPrivateUsage]
+        recovered = bytes(a ^ b for a, b in zip(masked, pad, strict=True)).decode()
+        assert recovered == KEY
 
 
 class TestStore:
