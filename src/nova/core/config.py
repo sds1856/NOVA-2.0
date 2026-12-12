@@ -1,0 +1,224 @@
+"""Typed, validated settings with layered loading.
+
+Priority, lowest to highest:
+
+1. defaults defined in this file (the single source of truth),
+2. the user's ``config.toml`` in the NOVA home folder,
+3. ``NOVA_<SECTION>__<KEY>`` environment variables (for developers and tests).
+
+A broken layer never stops startup: it is skipped, the problem is recorded in
+:attr:`LoadedConfig.errors`, and NOVA continues with the remaining layers. Secrets are
+never accepted from configuration: they live in Windows Credential Manager.
+
+Error messages show the setting name and the problem, never the offending value, so a key
+pasted into the wrong place is not echoed into logs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+ENV_PREFIX = "NOVA_"
+ENV_NESTED_DELIMITER = "__"
+_NON_SETTING_ENV = {"NOVA_HOME"}
+_SECRET_LIKE_KEY = re.compile(r"(?i)(api[_-]?key|secret|token|password|passwd|credential)")
+
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class LoggingSettings(_Section):
+    level: LogLevel = "INFO"
+    console_level: LogLevel = "WARNING"
+    max_file_mb: float = Field(default=1.0, gt=0, le=100)
+    backup_count: int = Field(default=5, ge=1, le=50)
+    log_message_content: bool = False
+
+
+class StorageSettings(_Section):
+    backup_before_migration: bool = True
+    backups_to_keep: int = Field(default=3, ge=1, le=20)
+
+
+class ConnectivitySettings(_Section):
+    enabled: bool = True
+    targets: tuple[str, ...] = ()
+    check_interval_s: float = Field(default=30.0, ge=5, le=3600)
+    timeout_s: float = Field(default=3.0, gt=0, le=30)
+    offline_backoff_initial_s: float = Field(default=5.0, ge=1, le=600)
+    offline_backoff_max_s: float = Field(default=60.0, ge=1, le=3600)
+
+    @field_validator("targets")
+    @classmethod
+    def _validate_targets(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from nova.core.connectivity import parse_target  # local import: avoids a cycle
+
+        for item in value:
+            parse_target(item)  # raises ValueError with a clear message
+        return value
+
+
+class PrivacySettings(_Section):
+    local_only: bool = False  # reserved; enforced by the AI layer (M5)
+
+
+class NovaSettings(_Section):
+    logging: LoggingSettings = LoggingSettings()
+    storage: StorageSettings = StorageSettings()
+    connectivity: ConnectivitySettings = ConnectivitySettings()
+    privacy: PrivacySettings = PrivacySettings()
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedConfig:
+    settings: NovaSettings
+    sources: tuple[str, ...]
+    warnings: tuple[str, ...] = ()
+    errors: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _format_validation_error(exc: ValidationError, origin: str) -> str:
+    parts: list[str] = []
+    for err in exc.errors(include_input=False, include_url=False):
+        where = ".".join(str(p) for p in err["loc"]) or "(root)"
+        parts.append(f"{where}: {err['msg']}")
+    return f"{origin}: " + "; ".join(parts)
+
+
+def _strip_unknown(
+    data: Mapping[str, Any], model: type[BaseModel], origin: str, prefix: str = ""
+) -> tuple[dict[str, Any], list[str]]:
+    """Drop unknown keys (with a warning each) so a typo never blocks startup."""
+    clean: dict[str, Any] = {}
+    warnings: list[str] = []
+    for key, value in data.items():
+        dotted = f"{prefix}{key}"
+        field = model.model_fields.get(key)
+        if field is None:
+            msg = f"{origin}: unknown setting '{dotted}' ignored"
+            if _SECRET_LIKE_KEY.search(key):
+                msg += " (secrets must never be put in config; NOVA stores them securely)"
+            warnings.append(msg)
+            continue
+        annotation = field.annotation
+        if (
+            isinstance(annotation, type)
+            and issubclass(annotation, BaseModel)
+            and isinstance(value, Mapping)
+        ):
+            sub, sub_warn = _strip_unknown(
+                value,  # pyright: ignore[reportUnknownArgumentType]
+                annotation,
+                origin,
+                f"{dotted}.",
+            )
+            clean[key] = sub
+            warnings.extend(sub_warn)
+        else:
+            clean[key] = value
+    return clean, warnings
+
+
+def _deep_merge(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in override.items():
+        current = merged.get(key)
+        if isinstance(current, dict) and isinstance(value, Mapping):
+            merged[key] = _deep_merge(
+                current,  # pyright: ignore[reportUnknownArgumentType]
+                value,  # pyright: ignore[reportUnknownArgumentType]
+            )
+        else:
+            merged[key] = value
+    return merged
+
+
+def _env_layer(environ: Mapping[str, str]) -> dict[str, Any]:
+    layer: dict[str, Any] = {}
+    for name, raw in environ.items():
+        if not name.startswith(ENV_PREFIX) or name in _NON_SETTING_ENV:
+            continue
+        path = name[len(ENV_PREFIX) :].lower().split(ENV_NESTED_DELIMITER.lower())
+        value: Any = raw
+        if raw.strip().startswith(("[", "{")):
+            try:
+                value = json.loads(raw)
+            except json.JSONDecodeError:
+                value = raw
+        node: dict[str, Any] = layer
+        for part in path[:-1]:
+            child: object = node.setdefault(part, {})
+            if not isinstance(child, dict):
+                break  # conflicting shapes (e.g. NOVA_LOGGING and NOVA_LOGGING__LEVEL)
+            node = child  # pyright: ignore[reportUnknownVariableType]
+        else:
+            node[path[-1]] = value
+    return layer
+
+
+# --------------------------------------------------------------------------- loading
+
+
+def load_config(config_file: Path | None, environ: Mapping[str, str] | None = None) -> LoadedConfig:
+    """Load settings. Never raises for user mistakes; problems are reported instead."""
+    env = os.environ if environ is None else environ
+    sources = ["defaults"]
+    warnings: list[str] = []
+    errors: list[str] = []
+    merged: dict[str, Any] = {}
+
+    # Layer 2: config.toml
+    if config_file is not None and config_file.is_file():
+        origin = str(config_file)
+        try:
+            with config_file.open("rb") as fh:
+                file_data = tomllib.load(fh)
+            file_clean, file_warn = _strip_unknown(file_data, NovaSettings, origin)
+            NovaSettings.model_validate(file_clean)  # validate this layer on its own
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"{origin}: not valid TOML ({exc}); file ignored, defaults used")
+        except OSError as exc:
+            errors.append(f"{origin}: cannot be read ({type(exc).__name__}); defaults used")
+        except ValidationError as exc:
+            errors.append(_format_validation_error(exc, origin) + "; file ignored")
+        else:
+            merged = file_clean
+            warnings.extend(file_warn)
+            sources.append(origin)
+
+    # Layer 3: environment variables
+    env_data = _env_layer(env)
+    if env_data:
+        origin = "environment (NOVA_*)"
+        env_clean, env_warn = _strip_unknown(env_data, NovaSettings, origin)
+        candidate = _deep_merge(merged, env_clean)
+        try:
+            NovaSettings.model_validate(candidate)
+        except ValidationError as exc:
+            errors.append(_format_validation_error(exc, origin) + "; variables ignored")
+        else:
+            merged = candidate
+            warnings.extend(env_warn)
+            sources.append(origin)
+
+    settings = NovaSettings.model_validate(merged)
+    return LoadedConfig(settings, tuple(sources), tuple(warnings), tuple(errors))

@@ -98,9 +98,7 @@ class Redactor:
             known_re = self._known_re
         if known_re is not None and known_re.search(text):
             return True
-        return any(p.search(text) for p in _TOKEN_SHAPES) or bool(
-            _PRIVATE_KEY_BLOCK.search(text)
-        )
+        return any(p.search(text) for p in _TOKEN_SHAPES) or bool(_PRIVATE_KEY_BLOCK.search(text))
 
     def redact(self, text: str) -> str:
         if not text:

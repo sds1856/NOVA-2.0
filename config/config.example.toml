@@ -1,0 +1,36 @@
+# NOVA 2.0 - example configuration
+#
+# Copy the sections you want to change into:
+#     %LOCALAPPDATA%\NOVA\config.toml        (or $NOVA_HOME\config.toml)
+# Every value below is the built-in default; a test keeps this file in sync with the code.
+#
+# NEVER put API keys, passwords or tokens in this file. NOVA stores secrets in
+# Windows Credential Manager. Unknown or secret-looking keys here are ignored with a warning.
+#
+# Any setting can also be overridden for one run with an environment variable:
+#     NOVA_<SECTION>__<KEY>     e.g.  NOVA_LOGGING__LEVEL=DEBUG
+
+[logging]
+level = "INFO"               # DEBUG, INFO, WARNING, ERROR, CRITICAL (log file)
+console_level = "WARNING"    # level shown in the console window
+max_file_mb = 1.0            # size of one log file before it rotates
+backup_count = 5             # number of rotated log files kept
+log_message_content = false  # true = also log chat content (privacy risk; for debugging only)
+
+[storage]
+backup_before_migration = true  # copy the database before any schema upgrade
+backups_to_keep = 3
+
+[connectivity]
+enabled = true
+# Hosts to test with a plain TCP connect ("host" or "host:port", default port 443).
+# Empty = no connectivity checks and ZERO network traffic; state stays UNKNOWN.
+# From M6, NOVA adds the hosts of the AI providers you configure.
+targets = []
+check_interval_s = 30.0           # while online
+timeout_s = 3.0
+offline_backoff_initial_s = 5.0   # while offline: 5s, 10s, 20s ... up to the maximum
+offline_backoff_max_s = 60.0
+
+[privacy]
+local_only = false  # true = never contact any AI provider (enforced from M5)
