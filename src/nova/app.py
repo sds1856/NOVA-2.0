@@ -1,7 +1,7 @@
 """Application bootstrap.
 
 Startup order: paths -> early logging -> config -> full logging -> storage -> secret store
--> connectivity -> kernel (M3: modules, events, tasks). The UI arrives in M4.
+-> connectivity -> kernel (M3: modules, events, tasks) -> desktop UI (M4, ``--gui``).
 
 Every step except the data folder can fail without stopping NOVA: the service runs in a
 clearly reported degraded mode instead. An unusable data folder is fatal (exit code 2).
@@ -234,7 +234,7 @@ def render_summary(services: CoreServices) -> str:
         lines.append("All core services OK.")
     else:
         lines.append(f"Running in {overall.value} mode; see the items above.")
-    lines.append("Use 'nova --run' to keep NOVA running; the desktop UI arrives in M4.")
+    lines.append("Use 'nova --gui' to open the desktop window, or 'nova --run' to run headless.")
     return REDACTOR.redact("\n".join(lines))
 
 
@@ -366,6 +366,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="run NOVA headless until Ctrl+C (exit code 0 = clean shutdown, 1 = problems "
         "while stopping, 2 = data folder unusable, 130 = second Ctrl+C during shutdown)",
+    )
+    mode.add_argument(
+        "--gui",
+        action="store_true",
+        help="open the desktop window; closing it stops NOVA (exit code 0 = clean shutdown, "
+        "1 = problems while stopping, 2 = data folder unusable, 3 = the window could not "
+        "be shown, 130 = second Ctrl+C during shutdown)",
     )
     return parser
 
@@ -648,6 +655,16 @@ class _GuiSignals:
                 signal.signal(sig, old)  # pyright: ignore[reportArgumentType]
 
 
+def desktop_ui(backend: Backend) -> int:
+    """The real window. Qt is imported only here, only for ``--gui``: ``nova``,
+    ``--diagnose`` and ``--run`` never load it."""
+    try:
+        from nova.ui.application import run as run_window  # lazy on purpose
+    except ImportError as exc:  # e.g. Qt's system libraries are missing on Linux
+        raise UiUnavailableError(f"the Qt libraries could not be loaded: {exc}") from exc
+    return run_window(backend)
+
+
 def run_gui(
     *,
     ui_main: UiMain,
@@ -693,7 +710,8 @@ def run_gui(
         except UiUnavailableError as exc:
             gui_failed = True
             logger.error("The desktop UI could not start: %s", exc)
-            print(f"{APP_NAME}: the window could not be shown: {exc}", file=sys.stderr)
+            reason = REDACTOR.redact(str(exc))
+            print(f"{APP_NAME}: the window could not be shown: {reason}", file=sys.stderr)
         host.request_stop("GUI could not start" if gui_failed else "window closed")
         deadline_s = services.config.settings.kernel.shutdown_timeout_s
         summary = host.join(
@@ -720,4 +738,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     _harden_console()
     if args.run:
         return run_headless()
+    if args.gui:
+        return run_gui(ui_main=desktop_ui)
     return run(diagnose=args.diagnose)

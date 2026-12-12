@@ -11,6 +11,10 @@ jobs:
   check:
     runs-on: windows-latest
     timeout-minutes: 20
+    env:
+      # The desktop UI tests (tests/gui) must run on Windows: a missing Qt, or any skipped
+      # test in tests/gui, fails the run instead of silently skipping (tests/gui/conftest.py).
+      NOVA_REQUIRE_GUI: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -38,6 +42,11 @@ jobs:
           uv run pytest tests/integration/test_run_mode.py -v -p no:cacheprovider
           --basetemp="${{ runner.temp }}\pytest-run-mode"
           --junitxml="${{ runner.temp }}\reports\pytest-run-mode.xml" -o junit_logging=all
+      - name: Desktop UI - real window on Windows (nova --gui opens, stops cleanly; exit 3 without Qt)
+        run: >-
+          uv run pytest tests/gui/test_launch.py -v -rA -p no:cacheprovider
+          --basetemp="${{ runner.temp }}\pytest-gui"
+          --junitxml="${{ runner.temp }}\reports\pytest-gui.xml" -o junit_logging=all
       - name: Launcher - nova
         run: uv run nova
         env:
@@ -58,6 +67,7 @@ jobs:
           path: |
             ${{ runner.temp }}/pytest-main/**/logs/*.log*
             ${{ runner.temp }}/pytest-run-mode/**/logs/*.log*
+            ${{ runner.temp }}/pytest-gui/**/logs/*.log*
             ${{ runner.temp }}/nova-home/logs/*.log*
             ${{ runner.temp }}/reports/*.xml
           if-no-files-found: warn

@@ -40,18 +40,22 @@ uv run nova --diagnose
 
 # 5. Keep NOVA running headless until Ctrl+C (or Ctrl+Break)
 uv run nova --run
+
+# 6. Open the desktop window (closing the window stops NOVA)
+uv run nova --gui
 ```
 
 `nova --diagnose` exits with code 0 when every service is OK and 1 when any service runs
 in degraded mode. Code 2 means NOVA could not use its data folder.
 
-`nova --run` exit codes:
+`nova --run` and `nova --gui` exit codes:
 
 | Code | Meaning |
 |------|---------|
 | 0    | Clean shutdown. |
 | 1    | Stopped with problems (a module failed, a hook timed out, a task refused to stop, or the rare forced exit when a worker thread is still stuck at the shutdown deadline); details in the log. |
 | 2    | NOVA could not use its data folder; nothing was started. |
+| 3    | `--gui` only: the window could not be shown (no display, Qt could not load, or the window failed to start). The kernel is still shut down cleanly; the reason is printed and logged. |
 | 130  | A second Ctrl+C arrived during shutdown: NOVA stops waiting and exits within a few seconds, even if a worker thread is stuck (storage and log are flushed and closed first). |
 
 Shutdown always finishes within `[kernel] shutdown_timeout_s` (15 s by default). Only
@@ -146,6 +150,14 @@ All free and open source. Licenses are taken from each installed package's metad
 | Package | Purpose | License |
 |---|---|---|
 | PySide6-Essentials (+ shiboken6) | Desktop UI toolkit (Qt 6) | LGPL-3.0 (or GPL-2.0/3.0) |
+
+**Bundled UI assets** (in `src/nova/ui/assets`, details in its `NOTICES.md`)
+
+| Asset | Purpose | License |
+|---|---|---|
+| Space Grotesk (Medium, Bold) | Wordmark and headings | SIL Open Font License 1.1 |
+| Lucide icons (a small subset) | Interface icons | ISC (icons derived from Feather: MIT) |
+| Segoe UI Variable / Segoe UI | Interface text: a Windows system font, not bundled | (Windows) |
 | pydantic (+ pydantic-core, annotated-types, typing-inspection) | Typed, validated settings | MIT |
 | platformdirs | Windows data folder location | MIT |
 | keyring (+ jaraco.classes, jaraco.functools, jaraco.context, more-itertools) | Windows Credential Manager access | MIT |
