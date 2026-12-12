@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
 
+import nova.core.storage as storage_module
 from nova.core.errors import StorageError
 from nova.core.migrations import MIGRATIONS, Migration, current_version, migrate
 from nova.core.storage import Storage, backup_database
@@ -78,6 +80,144 @@ def test_backups_are_pruned_to_keep(tmp_path: Path) -> None:
     made = [backup_database(conn, tmp_path / "b", 1, keep=3) for _ in range(5)]
     remaining = sorted(p.name for p in (tmp_path / "b").iterdir())
     assert remaining == sorted(p.name for p in made[-3:])
+
+
+# ---------------------------------------------------------------- backup name collisions
+# Windows' clock advances in steps of milliseconds, so back-to-back backups can get the
+# same timestamp. Each backup must still get its own file, and no existing file may ever
+# be overwritten.
+
+FROZEN_STAMP = "20260101T000000000000Z"
+
+
+def freeze_backup_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every backup gets the same timestamp: a guaranteed collision on any OS."""
+    monkeypatch.setattr(storage_module, "_timestamp", lambda: FROZEN_STAMP)
+
+
+def file_db_with_marker(path: Path, marker: str) -> sqlite3.Connection:
+    conn = autocommit(path)
+    migrate(conn)
+    conn.execute("CREATE TABLE IF NOT EXISTS marker (value TEXT)")
+    conn.execute("DELETE FROM marker")
+    conn.execute("INSERT INTO marker VALUES (?)", (marker,))
+    return conn
+
+
+def read_backup(path: Path) -> str:
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        return str(conn.execute("SELECT value FROM marker").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def test_backups_with_the_same_timestamp_never_overwrite_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    freeze_backup_clock(monkeypatch)
+    conn = file_db_with_marker(tmp_path / "live.db", "first")
+    made: list[Path] = []
+    for marker in ("first", "second", "third"):
+        conn.execute("UPDATE marker SET value = ?", (marker,))
+        made.append(backup_database(conn, tmp_path / "b", 1, keep=10))
+    conn.close()
+    assert len(set(made)) == 3  # three files, not one file written three times
+    assert [p.name for p in made] == [
+        f"nova-{FROZEN_STAMP}-v1.db",  # the first keeps the usual name
+        f"nova-{FROZEN_STAMP}.001-v1.db",
+        f"nova-{FROZEN_STAMP}.002-v1.db",
+    ]
+    # Each backup still holds its own snapshot: nothing was overwritten.
+    assert [read_backup(p) for p in made] == ["first", "second", "third"]
+
+
+def test_an_existing_file_is_never_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    freeze_backup_clock(monkeypatch)
+    backups = tmp_path / "b"
+    backups.mkdir()
+    taken = backups / f"nova-{FROZEN_STAMP}-v1.db"
+    taken.write_bytes(b"not mine")
+    conn = file_db_with_marker(tmp_path / "live.db", "new")
+    made = backup_database(conn, backups, 1, keep=10)
+    conn.close()
+    assert made != taken
+    assert taken.read_bytes() == b"not mine"  # untouched
+    assert read_backup(made) == "new"
+
+
+def test_pruning_keeps_the_newest_backups_when_timestamps_collide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    freeze_backup_clock(monkeypatch)
+    conn = file_db_with_marker(tmp_path / "live.db", "0")
+    made: list[Path] = []
+    for n in range(5):
+        conn.execute("UPDATE marker SET value = ?", (str(n),))
+        made.append(backup_database(conn, tmp_path / "b", 1, keep=2))
+    conn.close()
+    remaining = sorted((tmp_path / "b").iterdir())
+    assert remaining == made[-2:]  # the two newest, by creation order
+    assert [read_backup(p) for p in remaining] == ["3", "4"]
+
+
+def test_concurrent_backups_in_one_clock_tick_all_get_their_own_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    freeze_backup_clock(monkeypatch)
+    live = tmp_path / "live.db"
+    file_db_with_marker(live, "same").close()
+    start = threading.Barrier(8)
+    made: list[Path] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        conn = sqlite3.connect(live)  # one connection per thread
+        try:
+            start.wait()
+            made.append(backup_database(conn, tmp_path / "b", 1, keep=100))
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert errors == []
+    assert len(made) == 8
+    assert len(set(made)) == 8  # exclusive creation: no two threads got the same name
+    assert all(read_backup(p) == "same" for p in made)
+
+
+def test_running_out_of_names_fails_loudly_and_overwrites_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    freeze_backup_clock(monkeypatch)
+    monkeypatch.setattr(storage_module, "MAX_BACKUP_NAME_ATTEMPTS", 2)
+    conn = file_db_with_marker(tmp_path / "live.db", "kept")
+    made = [backup_database(conn, tmp_path / "b", 1, keep=10) for _ in range(2)]
+    conn.execute("UPDATE marker SET value = 'lost'")
+    with pytest.raises(FileExistsError, match="No free backup file name"):
+        backup_database(conn, tmp_path / "b", 1, keep=10)
+    conn.close()
+    assert sorted((tmp_path / "b").iterdir()) == made
+    assert [read_backup(p) for p in made] == ["kept", "kept"]
+
+
+def test_back_to_back_backups_with_the_real_clock_are_all_kept(tmp_path: Path) -> None:
+    # No mocking: on Windows (coarse clock) these collide in practice; this is the case
+    # that made test_backups_are_pruned_to_keep fail intermittently on Windows CI.
+    conn = autocommit()
+    migrate(conn)
+    made = [backup_database(conn, tmp_path / "b", 1, keep=50) for _ in range(30)]
+    assert len(set(made)) == 30
+    assert sorted((tmp_path / "b").iterdir()) == made  # name order == creation order
 
 
 def test_storage_open_backs_up_before_upgrade(

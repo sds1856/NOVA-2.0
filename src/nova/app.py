@@ -1,10 +1,18 @@
 """Application bootstrap.
 
-Startup order (M2): paths -> early logging -> config -> full logging -> storage ->
-secret store -> connectivity. Later milestones add kernel (M3) -> UI (M4).
+Startup order: paths -> early logging -> config -> full logging -> storage -> secret store
+-> connectivity -> kernel (M3: modules, events, tasks). The UI arrives in M4.
 
 Every step except the data folder can fail without stopping NOVA: the service runs in a
 clearly reported degraded mode instead. An unusable data folder is fatal (exit code 2).
+
+Commands: ``nova`` (start, check, stop), ``nova --diagnose`` (report), ``nova --run``
+(run headless until Ctrl+C).
+
+Forced exit (``os._exit``) is used in exactly one case, after a ``--run`` shutdown: the
+kernel's shutdown deadline has passed AND a worker thread is confirmed still alive (Python
+would otherwise wait for it forever at exit). Before exiting, storage is closed and the
+logs are flushed and closed. See ADR-0004.
 """
 
 from __future__ import annotations
@@ -13,17 +21,21 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import os
 import platform
+import signal
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import threading
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TextIO
+from typing import Any, NoReturn, TextIO
 
 from nova import __version__
 from nova.core.config import LoadedConfig, load_config
 from nova.core.connectivity import ConnectivityMonitor, Probe, tcp_probe
 from nova.core.errors import DataPathError, StorageError
 from nova.core.health import HealthReport, ServiceState
+from nova.core.kernel import Kernel, ShutdownSummary
 from nova.core.logs import (
     LoggingStatus,
     configure_logging,
@@ -31,15 +43,24 @@ from nova.core.logs import (
     setup_early_logging,
     shutdown_logging,
 )
+from nova.core.module import Module, ModuleState
 from nova.core.paths import NovaPaths
 from nova.core.redaction import REDACTOR
 from nova.core.secret_store import SecretIndex, SecretStore, open_secret_store
 from nova.core.storage import Storage
+from nova.modules.builtin import BUILTIN_MODULES
 
 APP_NAME = "NOVA 2.0"
 EXIT_OK = 0
 EXIT_DEGRADED = 1
 EXIT_FATAL = 2
+EXIT_INTERRUPTED = 130
+READY_LINE = "NOVA is running. Press Ctrl+C to stop."
+LOOP_CLOSE_TIMEOUT_S = 1.0
+FORCED_EXIT_STORAGE_TIMEOUT_S = 2.0
+# After a second Ctrl+C the process ends within this time no matter what (see
+# _arm_exit_watchdog): orderly cleanup normally finishes far sooner.
+INTERRUPT_EXIT_TIMEOUT_S = 5.0
 
 logger = logging.getLogger("nova.app")
 
@@ -163,11 +184,41 @@ def start_core_services(
     return CoreServices(paths, loaded, log_status, storage, secrets, monitor, health)
 
 
+def run_event_loop[T](main: Callable[[], Coroutine[Any, Any, T]]) -> T:
+    """Like ``asyncio.run()``, but closing never waits forever.
+
+    ``asyncio.run()`` waits without limit for leftover tasks after cancelling them, so one
+    task that ignores cancellation would hang NOVA at exit. Here leftovers get
+    ``LOOP_CLOSE_TIMEOUT_S`` and are then abandoned (and logged).
+    """
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(main())
+    finally:
+        try:
+            _cancel_leftovers(loop)
+        finally:
+            loop.close()
+
+
+def _cancel_leftovers(loop: asyncio.AbstractEventLoop) -> None:
+    pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        loop.run_until_complete(asyncio.wait(pending, timeout=LOOP_CLOSE_TIMEOUT_S))
+    for task in pending:
+        if not task.done():
+            logger.warning("Task %s ignored cancellation; abandoned at exit", task.get_name())
+    with contextlib.suppress(Exception):
+        loop.run_until_complete(asyncio.wait_for(loop.shutdown_asyncgens(), LOOP_CLOSE_TIMEOUT_S))
+
+
 def check_connectivity_once(services: CoreServices) -> None:
     """One probe for CLI use. Without targets this does nothing and sends nothing."""
     monitor = services.connectivity
     if monitor.active:
-        asyncio.run(monitor.check_now())
+        run_event_loop(monitor.check_now)
     services.health.set(
         "connectivity",
         services.health.services["connectivity"].state,
@@ -175,11 +226,33 @@ def check_connectivity_once(services: CoreServices) -> None:
     )
 
 
+def create_kernel(services: CoreServices, modules: Sequence[type[Module]]) -> Kernel:
+    return Kernel(
+        settings=services.config.settings,
+        storage=services.storage,
+        connectivity=services.connectivity,
+        health=services.health,
+        modules=modules,
+    )
+
+
+def boot_check(services: CoreServices, modules: Sequence[type[Module]] = BUILTIN_MODULES) -> Kernel:
+    """Start the kernel with every module, then stop it again (``nova``, ``--diagnose``)."""
+    kernel = create_kernel(services, modules)
+
+    async def cycle() -> ShutdownSummary:
+        await kernel.start()
+        return await kernel.stop("start-up check")
+
+    run_event_loop(cycle)
+    return kernel
+
+
 # ---------------------------------------------------------------------- output
 
 
 def render_summary(services: CoreServices) -> str:
-    lines = [f"{APP_NAME} {__version__} - core services (M2).", "Core services:"]
+    lines = [f"{APP_NAME} {__version__} - core services and kernel (M3).", "Core services:"]
     for svc in services.health.services.values():
         lines.append(f"  [{svc.state.value:<8}] {svc.name}: {svc.reason}")
     overall = services.health.overall
@@ -187,11 +260,61 @@ def render_summary(services: CoreServices) -> str:
         lines.append("All core services OK.")
     else:
         lines.append(f"Running in {overall.value} mode; see the items above.")
-    lines.append("Desktop UI, AI providers and modules arrive in later milestones.")
+    lines.append("Use 'nova --run' to keep NOVA running; the desktop UI arrives in M4.")
     return REDACTOR.redact("\n".join(lines))
 
 
-def render_diagnostics(services: CoreServices) -> str:
+def render_kernel(kernel: Kernel) -> list[str]:
+    diag = kernel.diagnostics()
+    summary = kernel.summary
+    sup = diag.supervisor
+    lines = ["", "Kernel"]
+    if summary is None:
+        lines.append(f"  state          {'running' if diag.running else 'not started'}")
+    else:
+        lines.append(
+            f"  start-up check {'OK' if summary.clean else 'PROBLEMS'} "
+            f"(started and stopped in {summary.duration_s:.2f}s)"
+        )
+        lines += [f"    {line.strip()}" for line in summary.lines()[1:]]
+    lines += [
+        f"  worker threads {sup.max_workers}",
+        f"  loop lag       max {sup.max_loop_lag_ms:.0f} ms, warnings {sup.loop_lag_warnings}",
+        f"  task failures  {sup.task_failures}",
+        "",
+        "Modules",
+    ]
+    if not diag.modules:
+        lines.append("  (none installed; built-in modules arrive in later milestones)")
+    for m in diag.modules:
+        state = m.state.value
+        lines.append(f"  [{state:<8}] {m.name} {m.version}{': ' + m.reason if m.reason else ''}")
+        lines.append(
+            f"             enabled: {'yes' if m.enabled else 'no'} ({m.enabled_source}); "
+            f"permissions: {m.permissions}"
+            + (f"; requires: {', '.join(m.requires)}" if m.requires else "")
+            + (f"; restarts: {m.restarts}" if m.restarts else "")
+        )
+    lines += [f"  warning        {w}" for w in diag.warnings]
+    bus = diag.bus
+    lines += [
+        "",
+        "Event bus",
+        f"  published      {bus.published}",
+        f"  delivered      {bus.delivered}",
+        f"  dropped        {bus.dropped}",
+        f"  handler errors {bus.handler_errors}",
+    ]
+    for sub in bus.subscriptions:
+        if sub.dropped or sub.handler_errors:
+            lines.append(
+                f"  subscriber     {sub.owner} ({sub.pattern}): dropped {sub.dropped}, "
+                f"errors {sub.handler_errors}, high-water {sub.high_water_mark}/{sub.queue_size}"
+            )
+    return lines
+
+
+def render_diagnostics(services: CoreServices, kernel: Kernel | None = None) -> str:
     p = services.paths
     st = services.storage
     sec = services.secrets
@@ -234,6 +357,10 @@ def render_diagnostics(services: CoreServices) -> str:
         "",
         "Connectivity",
         f"  state          {services.connectivity.describe()}",
+    ]
+    if kernel is not None:
+        lines += render_kernel(kernel)
+    lines += [
         "",
         "Service health",
     ]
@@ -253,11 +380,18 @@ def build_parser() -> argparse.ArgumentParser:
         description=f"{APP_NAME}: personal AI desktop assistant.",
     )
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--diagnose",
         action="store_true",
-        help="check every core service, print a report (secrets masked) and exit "
-        "(exit code 0 = all OK, 1 = degraded)",
+        help="check every core service and the kernel, print a report (secrets masked) and "
+        "exit (exit code 0 = all OK, 1 = degraded)",
+    )
+    mode.add_argument(
+        "--run",
+        action="store_true",
+        help="run NOVA headless until Ctrl+C (exit code 0 = clean shutdown, 1 = problems "
+        "while stopping, 2 = data folder unusable, 130 = second Ctrl+C during shutdown)",
     )
     return parser
 
@@ -271,7 +405,12 @@ def _harden_console() -> None:
                 reconfigure(errors="backslashreplace")
 
 
-def run(*, diagnose: bool = False, environ: Mapping[str, str] | None = None) -> int:
+def run(
+    *,
+    diagnose: bool = False,
+    environ: Mapping[str, str] | None = None,
+    modules: Sequence[type[Module]] = BUILTIN_MODULES,
+) -> int:
     try:
         services = start_core_services(environ=environ)
     except DataPathError as exc:
@@ -279,11 +418,197 @@ def run(*, diagnose: bool = False, environ: Mapping[str, str] | None = None) -> 
         return EXIT_FATAL
     try:
         check_connectivity_once(services)
+        kernel = boot_check(services, modules)
         if diagnose:
-            print(render_diagnostics(services))
+            print(render_diagnostics(services, kernel))
             return EXIT_OK if services.health.overall is ServiceState.OK else EXIT_DEGRADED
         print(render_summary(services))
         return EXIT_OK
+    finally:
+        services.close()
+
+
+# ---------------------------------------------------------------------- headless run
+
+
+async def _serve(kernel: Kernel, out: TextIO) -> ShutdownSummary:
+    restore = kernel.install_signal_handlers()
+    try:
+        try:
+            await kernel.start()
+        except BaseException:
+            await kernel.stop("start-up error")
+            raise
+        print(READY_LINE, file=out, flush=True)
+        return await kernel.run_until_shutdown()
+    finally:
+        restore()
+
+
+def _forced_exit(
+    services: CoreServices,
+    stuck: Sequence[str],
+    why: str,
+    hard_exit: Callable[[int], NoReturn] = os._exit,
+    code: int = EXIT_DEGRADED,
+) -> NoReturn:
+    """Exit although worker threads are still alive. ONLY called by ``run_headless``.
+
+    Preconditions (checked by the caller): at least one non-daemon worker thread is
+    confirmed alive, so a normal exit would wait forever, AND either the shutdown deadline
+    has passed (exit code 1) or the user pressed Ctrl+C a second time (exit code 130).
+    Every write is already a committed SQLite transaction; storage is closed and the logs
+    are flushed and closed before the process ends.
+    """
+    logger.critical(
+        "FORCED EXIT: %d worker thread(s) still running %s would keep NOVA from exiting: %s",
+        len(stuck),
+        why,
+        "; ".join(stuck),
+    )
+    closed = services.storage.close(timeout=FORCED_EXIT_STORAGE_TIMEOUT_S)
+    logger.critical(
+        "FORCED EXIT: storage %s; exiting with code %d",
+        "closed" if closed else "NOT closed (committed data is safe)",
+        code,
+    )
+    shutdown_logging()  # flushes and closes the log file
+    with contextlib.suppress(Exception):
+        print(
+            f"{APP_NAME}: forced exit - a worker thread did not stop (details in the log)",
+            file=sys.stderr,
+        )
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.flush()
+    hard_exit(code)
+
+
+_exit_watchdog: threading.Timer | None = None
+
+
+def _arm_exit_watchdog(timeout_s: float, hard_exit: Callable[[int], NoReturn]) -> None:
+    """Last resort after a second Ctrl+C: end the process after ``timeout_s`` regardless.
+
+    The orderly path (close storage, close the log, return or forced exit) normally ends
+    the process long before this fires. The watchdog covers what that path cannot: cleanup
+    itself blocking, or a thread the kernel does not know about keeping the interpreter
+    alive at exit. It is a daemon thread, so it never delays a normal exit. It takes no
+    locks (``os.write``, not logging): whatever is blocked may hold them. Every write is a
+    committed SQLite transaction, so committed data is safe even then.
+    """
+    global _exit_watchdog
+
+    def fire() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            os.write(2, f"{APP_NAME}: exit did not finish in time; forcing it now\n".encode())
+        hard_exit(EXIT_INTERRUPTED)
+
+    timer = threading.Timer(timeout_s, fire)
+    timer.name = "nova-exit-watchdog"
+    timer.daemon = True
+    timer.start()
+    _exit_watchdog = timer
+
+
+def disarm_exit_watchdog() -> None:
+    """For in-process tests only: a real process keeps the watchdog until it exits."""
+    global _exit_watchdog
+    if _exit_watchdog is not None:
+        _exit_watchdog.cancel()
+        _exit_watchdog = None
+
+
+def _after_second_interrupt(
+    kernel: Kernel,
+    services: CoreServices,
+    stream: TextIO,
+    hard_exit: Callable[[int], NoReturn],
+) -> int:
+    """A second Ctrl+C during shutdown: end the process now, in bounded time (code 130).
+
+    The event loop is already closed (leftover tasks got a bounded 1 s). Then:
+
+    * the exit watchdog is armed (``INTERRUPT_EXIT_TIMEOUT_S``) as a hard upper bound;
+    * further Ctrl+C presses are ignored so they cannot interrupt the cleanup below;
+    * if a worker thread is still running, Python would wait for it forever at exit, so
+      storage and the log are closed and the process is forced to exit with 130;
+    * otherwise this returns 130 and the caller closes storage and the log as usual.
+    """
+    _arm_exit_watchdog(INTERRUPT_EXIT_TIMEOUT_S, hard_exit)
+    previous = _ignore_sigint()
+    try:
+        logger.warning("Interrupted again during shutdown (second Ctrl+C); stopping now")
+        print(f"{APP_NAME} interrupted.", file=stream, flush=True)
+        stuck = kernel.busy_threads_blocking_exit()
+        if stuck:
+            _forced_exit(services, stuck, "after a second Ctrl+C", hard_exit, EXIT_INTERRUPTED)
+        return EXIT_INTERRUPTED
+    finally:
+        _restore_sigint(previous)
+
+
+def _ignore_sigint() -> Any:
+    with contextlib.suppress(ValueError, OSError):  # ValueError: not the main thread
+        return signal.signal(signal.SIGINT, signal.SIG_IGN)
+    return None
+
+
+def _restore_sigint(previous: Any) -> None:
+    if previous is not None:
+        with contextlib.suppress(ValueError, OSError, TypeError):
+            signal.signal(signal.SIGINT, previous)
+
+
+def run_headless(
+    *,
+    modules: Sequence[type[Module]] = BUILTIN_MODULES,
+    environ: Mapping[str, str] | None = None,
+    out: TextIO | None = None,
+    hard_exit: Callable[[int], NoReturn] = os._exit,
+) -> int:
+    """``nova --run``: start everything, run until Ctrl+C / SIGTERM / Ctrl+Break, then stop.
+
+    Exit codes (the single definition; README and ADR-0004 repeat it):
+
+    * 0 (``EXIT_OK``): clean shutdown.
+    * 1 (``EXIT_DEGRADED``): stopped with problems (a module failed, a hook timed out, a
+      task refused to stop, or the bounded forced exit after the shutdown deadline).
+    * 2 (``EXIT_FATAL``): the data folder is unusable; nothing was started.
+    * 130 (``EXIT_INTERRUPTED``, 128 + SIGINT): a second Ctrl+C arrived while shutting
+      down. The process ends within a bounded time even if a worker thread is stuck
+      (forced exit, still code 130); storage and the log are flushed and closed first.
+      See ``_after_second_interrupt``. Repeated SIGTERM / Ctrl+Break are ignored:
+      shutdown is bounded anyway.
+    """
+    stream = sys.stdout if out is None else out
+    try:
+        services = start_core_services(environ=environ)
+    except DataPathError as exc:
+        print(f"{APP_NAME} cannot start: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+    kernel = create_kernel(services, modules)
+    try:
+        try:
+            summary = run_event_loop(lambda: _serve(kernel, stream))
+        except KeyboardInterrupt:
+            return _after_second_interrupt(kernel, services, stream, hard_exit)
+        # Re-check after the loop has closed: are threads still alive *now*?
+        stuck = kernel.busy_threads_blocking_exit()
+        if summary.deadline_exceeded and stuck:
+            deadline_s = services.config.settings.kernel.shutdown_timeout_s
+            _forced_exit(services, stuck, f"after the {deadline_s:g}s shutdown deadline", hard_exit)
+        failed = [s.name for s in kernel.modules.statuses() if s.state is ModuleState.FAILED]
+        if summary.clean and not failed:
+            print(f"{APP_NAME} stopped cleanly.", file=stream, flush=True)
+            return EXIT_OK
+        print(f"{APP_NAME} stopped with problems:", file=stream)
+        for line in summary.lines()[1:]:
+            print(REDACTOR.redact(line), file=stream)
+        for name in failed:
+            print(f"  module failed: {name}", file=stream)
+        stream.flush()
+        return EXIT_DEGRADED
     finally:
         services.close()
 
@@ -292,4 +617,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Console entry point: ``nova`` or ``python -m nova``."""
     args = build_parser().parse_args(argv)
     _harden_console()
+    if args.run:
+        return run_headless()
     return run(diagnose=args.diagnose)

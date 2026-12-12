@@ -227,3 +227,41 @@ class TestInMemory:
         assert db.get_setting("a") == 1
         assert db.schema_version == LATEST_VERSION
         db.close()
+
+
+class TestKeyListingAndClose:
+    def test_list_setting_keys_uses_exact_prefix(self) -> None:
+        db = Storage.in_memory()
+        for key in ["module:a_b:x", "module:a:x", "module:aXb:y", "kernel:k", "module%:z"]:
+            db.set_setting(key, 1)
+        # '_' and '%' are LIKE wildcards; the prefix match must treat them literally.
+        assert db.list_setting_keys("module:a_b:") == ["module:a_b:x"]
+        assert db.list_setting_keys("module:a:") == ["module:a:x"]
+        assert db.list_setting_keys("module%") == ["module%:z"]
+        assert len(db.list_setting_keys()) == 5
+        assert db.list_setting_keys("nothing") == []
+
+    def test_close_waits_for_other_threads_only_up_to_the_timeout(self, tmp_path: Path) -> None:
+        db = Storage.open(tmp_path / "nova.db", backups_dir=tmp_path / "b")
+        db.set_setting("k", 1)
+        held = threading.Event()
+        release = threading.Event()
+
+        def hold_lock() -> None:
+            with db._lock:  # pyright: ignore[reportPrivateUsage]
+                held.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=hold_lock)
+        thread.start()
+        held.wait(5)
+        try:
+            assert db.close(timeout=0.1) is False
+        finally:
+            release.set()
+            thread.join()
+        assert db.close(timeout=1) is True
+        # committed data is on disk
+        reopened = Storage.open(tmp_path / "nova.db", backups_dir=tmp_path / "b")
+        assert reopened.get_setting("k") == 1
+        reopened.close()

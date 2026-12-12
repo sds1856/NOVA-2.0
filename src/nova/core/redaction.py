@@ -62,7 +62,11 @@ class Redactor:
     """Thread-safe secret masker. One shared instance, :data:`REDACTOR`, is used app-wide."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        # Reentrant on purpose: redact() runs inside logging, and a garbage-collection
+        # finalizer (e.g. asyncio's "task was destroyed" report) can log - and so call
+        # redact() again - on the same thread while this lock is held. A plain Lock would
+        # deadlock there.
+        self._lock = threading.RLock()
         self._known: dict[str, str] = {}
         self._known_re: Pattern[str] | None = None
 

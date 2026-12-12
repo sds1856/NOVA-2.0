@@ -54,3 +54,23 @@ class SecretStoreUnavailableError(SecretStoreError):
 
 class SecretAccessDeniedError(SecretStoreError):
     """Code outside the approved modules tried to read a secret's real value."""
+
+
+class KernelError(NovaError):
+    """The kernel (module lifecycle, events, tasks, services) hit a problem."""
+
+
+class ModuleError(KernelError):
+    """A module is invalid, or failed to set up, start or stop."""
+
+
+class PermissionDeniedError(KernelError):
+    """A module asked for a permission it was not granted (an in-process misuse guard)."""
+
+
+class EventBusError(KernelError):
+    """An event could not be published or subscribed (bad topic, reserved namespace...)."""
+
+
+class RegistryError(KernelError):
+    """A service could not be registered or looked up."""
