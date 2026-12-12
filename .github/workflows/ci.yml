@@ -22,14 +22,22 @@ jobs:
         run: uv run ruff format --check .
       - name: Type check
         run: uv run pyright
+      # Each pytest run keeps its temporary folders (every test's NOVA_HOME, with its
+      # logs) under runner.temp, so a failure can be diagnosed from the uploaded logs.
       - name: Tests with coverage
-        run: uv run pytest --cov --cov-report=term-missing
+        run: >-
+          uv run pytest --cov --cov-report=term-missing
+          --basetemp="${{ runner.temp }}\pytest-main"
+          --junitxml="${{ runner.temp }}\reports\pytest-main.xml" -o junit_logging=all
       - name: Coverage gate (core >= 85%)
         run: uv run coverage report --include="*/nova/core/*" --fail-under=85
       - name: Coverage gate (overall >= 60%)
         run: uv run coverage report --fail-under=60
       - name: Run mode - subprocess tests (Ctrl+C and Ctrl+Break, bounded exit, no data loss)
-        run: uv run pytest tests/integration/test_run_mode.py -v -p no:cacheprovider
+        run: >-
+          uv run pytest tests/integration/test_run_mode.py -v -p no:cacheprovider
+          --basetemp="${{ runner.temp }}\pytest-run-mode"
+          --junitxml="${{ runner.temp }}\reports\pytest-run-mode.xml" -o junit_logging=all
       - name: Launcher - nova
         run: uv run nova
         env:
@@ -38,3 +46,19 @@ jobs:
         run: uv run nova --diagnose
         env:
           NOVA_HOME: ${{ runner.temp }}\nova-home
+      # Diagnostics for intermittent failures: NOVA's own log files (secrets are always
+      # masked in them) and the JUnit reports with each failing test's captured output.
+      # always(): also kept for green runs, so slow-but-passing runs can be inspected and
+      # the upload itself is exercised on every run.
+      - name: Upload NOVA logs and test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-logs-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/pytest-main/**/logs/*.log*
+            ${{ runner.temp }}/pytest-run-mode/**/logs/*.log*
+            ${{ runner.temp }}/nova-home/logs/*.log*
+            ${{ runner.temp }}/reports/*.xml
+          if-no-files-found: warn
+          retention-days: 14

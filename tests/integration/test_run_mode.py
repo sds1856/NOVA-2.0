@@ -18,24 +18,40 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import warnings
 from pathlib import Path
 
 import pytest
 
 from nova.app import READY_LINE
+from nova.core.config import KernelSettings
 
 REPO = Path(__file__).resolve().parents[2]
+# Two separate clocks:
+# * NOVA's INTERNAL shutdown deadline (`[kernel] shutdown_timeout_s`). Scenarios that must
+#   reach the deadline (hanging stop, refusing task, stuck thread) shorten it to
+#   SHUTDOWN_TIMEOUT_S so they run quickly. Scenarios that test a clean shutdown keep
+#   NOVA's production default (they pass shutdown_timeout_s=None): they test cleanliness
+#   and data retention, not how NOVA behaves when a 3 s deadline meets a slow CI machine.
+# * The test harness's EXTERNAL bound: NOVA's deadline + SCHEDULING_MARGIN_S (loop close,
+#   interpreter exit, a slow CI machine). Past that the test fails; 30 s later still, the
+#   process is killed so the test run itself can never hang.
 SHUTDOWN_TIMEOUT_S = 3.0
+PRODUCTION_SHUTDOWN_TIMEOUT_S = KernelSettings().shutdown_timeout_s
 STOP_TIMEOUT_S = 0.5
-# Process exit must follow within the shutdown deadline plus loop close (1 s) and slack
-# for a slow CI machine.
-EXIT_BOUND_S = SHUTDOWN_TIMEOUT_S + 6.0
+SCHEDULING_MARGIN_S = 6.0
+EXIT_BOUND_S = SHUTDOWN_TIMEOUT_S + SCHEDULING_MARGIN_S
+KILL_AFTER_S = 30.0
+# A clean shutdown normally takes milliseconds. Slower is not a failure (CI machines
+# stall), but it is reported as a warning with NOVA's log so a real problem is visible.
+SLOW_CLEAN_SHUTDOWN_S = 1.0
 READY_TIMEOUT_S = 60.0
 IS_WINDOWS = sys.platform == "win32"
 STOP_SIGNAL_NAME = "SIGBREAK" if IS_WINDOWS else "SIGINT"
@@ -63,21 +79,30 @@ class NovaProcess:
         extra_env: dict[str, str] | None = None,
         *,
         own_console: bool = False,
+        shutdown_timeout_s: float | None = SHUTDOWN_TIMEOUT_S,
     ) -> None:
         """``own_console``: on Windows, run in a new (hidden) console so a real Ctrl+C can
         be sent to it alone (see ``ctrl_c``). Otherwise, on Windows, NOVA gets its own
-        process group, which receives Ctrl+Break but ignores Ctrl+C."""
+        process group, which receives Ctrl+Break but ignores Ctrl+C.
+
+        ``shutdown_timeout_s``: NOVA's internal deadline; None keeps the production
+        default. The harness's external bound is derived from it (``exit_bound_s``)."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("NOVA_")}
         env.update(
             {
                 "NOVA_HOME": str(home),
-                "NOVA_KERNEL__SHUTDOWN_TIMEOUT_S": str(SHUTDOWN_TIMEOUT_S),
                 "NOVA_KERNEL__STOP_TIMEOUT_S": str(STOP_TIMEOUT_S),
                 "PYTHONUNBUFFERED": "1",
                 "PYTHONIOENCODING": "utf-8",
             }
         )
+        if shutdown_timeout_s is not None:
+            env["NOVA_KERNEL__SHUTDOWN_TIMEOUT_S"] = str(shutdown_timeout_s)
         env.update(extra_env or {})
+        deadline = (
+            PRODUCTION_SHUTDOWN_TIMEOUT_S if shutdown_timeout_s is None else shutdown_timeout_s
+        )
+        self.exit_bound_s = deadline + SCHEDULING_MARGIN_S
         flags = 0
         startupinfo = None
         if sys.platform == "win32":
@@ -154,7 +179,7 @@ class NovaProcess:
 
     def wait_exit(self, sent: float) -> tuple[int, float]:
         try:
-            code = self.proc.wait(timeout=EXIT_BOUND_S + 30)
+            code = self.proc.wait(timeout=self.exit_bound_s + KILL_AFTER_S)
         except subprocess.TimeoutExpired:
             self.proc.kill()
             pytest.fail(f"NOVA did not exit:\n{self.output}")
@@ -163,6 +188,14 @@ class NovaProcess:
 
     def log(self) -> str:
         return (self.home / "logs" / "nova.log").read_text(encoding="utf-8")
+
+    def diagnostics(self) -> str:
+        """Console output and NOVA's log, for assertion messages (CI also uploads logs)."""
+        try:
+            log = self.log()
+        except OSError as exc:
+            log = f"(no log: {exc})"
+        return f"--- console ---\n{self.output}\n--- {self.home / 'logs' / 'nova.log'} ---\n{log}"
 
     def settings(self) -> dict[str, object]:
         db = self.home / "data" / "nova.db"
@@ -175,10 +208,14 @@ class NovaProcess:
         return {str(k): json.loads(v) for k, v in rows}
 
 
-def run_scenario(tmp_path: Path, scenario: str) -> tuple[NovaProcess, int, float, Path]:
+def run_scenario(
+    tmp_path: Path, scenario: str, shutdown_timeout_s: float | None = SHUTDOWN_TIMEOUT_S
+) -> tuple[NovaProcess, int, float, Path]:
     marker = tmp_path / "atexit-marker.txt"
     nova = NovaProcess(
-        ["-m", "tests.fixtures.run_harness", scenario, str(marker)], tmp_path / "home"
+        ["-m", "tests.fixtures.run_harness", scenario, str(marker)],
+        tmp_path / "home",
+        shutdown_timeout_s=shutdown_timeout_s,
     )
     nova.wait_ready()
     time.sleep(0.3)  # let modules settle (e.g. the stuck thread starts blocking)
@@ -215,13 +252,30 @@ def test_sigterm_stops_cleanly(tmp_path: Path) -> None:
     assert "Shutdown (signal SIGTERM) clean" in nova.log()
 
 
+def clean_shutdown_seconds(log: str) -> float:
+    match = re.search(r"Shutdown \(signal \w+\) clean in ([0-9.]+)s", log)
+    assert match is not None, "no clean shutdown summary in the log"
+    return float(match.group(1))
+
+
 def test_clean_scenario_keeps_all_data(tmp_path: Path) -> None:
-    nova, code, elapsed, marker = run_scenario(tmp_path, "clean")
-    assert code == 0, nova.output
-    assert elapsed < EXIT_BOUND_S
-    assert marker.exists()  # normal interpreter exit
-    assert_recorder_data_saved(nova)
-    assert "FORCED EXIT" not in nova.log()
+    # Production shutdown deadline (not the shortened 3 s): see the note at the top.
+    nova, code, elapsed, marker = run_scenario(tmp_path, "clean", shutdown_timeout_s=None)
+    details = nova.diagnostics()
+    assert code == 0, details
+    assert "NOVA 2.0 stopped cleanly." in nova.output, details
+    assert elapsed < nova.exit_bound_s, details
+    assert marker.exists(), details  # normal interpreter exit
+    log = nova.log()
+    assert f"Shutdown (signal {STOP_SIGNAL_NAME}) clean" in log, details
+    assert "FORCED EXIT" not in log, details
+    assert_recorder_data_saved(nova)  # database integrity_check == ok, data kept
+    took = clean_shutdown_seconds(log)
+    if took > SLOW_CLEAN_SHUTDOWN_S:
+        warnings.warn(
+            f"clean shutdown took {took:.2f}s (normally milliseconds); NOVA log:\n{details}",
+            stacklevel=1,
+        )
 
 
 def test_hanging_stop_is_bounded(tmp_path: Path) -> None:
