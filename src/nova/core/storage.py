@@ -191,9 +191,21 @@ class Storage:
         with self._lock:
             return str(self._conn.execute("PRAGMA integrity_check").fetchone()[0])
 
-    def close(self) -> None:
-        with self._lock:
+    def close(self, timeout: float | None = None) -> bool:
+        """Close the database (committed data is already on disk).
+
+        With ``timeout``, give up after that many seconds if another thread is still using
+        the database (for example a stuck worker thread at forced exit) and return False.
+        Every write is its own committed transaction, so nothing committed is lost.
+        """
+        if not self._lock.acquire(timeout=-1 if timeout is None else max(timeout, 0.0)):
+            logger.error("Database still in use by another thread; it was not closed cleanly")
+            return False
+        try:
             self._conn.close()
+        finally:
+            self._lock.release()
+        return True
 
     @contextlib.contextmanager
     def _transaction(self) -> Generator[sqlite3.Connection]:
@@ -248,6 +260,18 @@ class Storage:
     def delete_setting(self, key: str) -> bool:
         with self._transaction() as conn:
             return conn.execute("DELETE FROM settings WHERE key = ?", (key,)).rowcount > 0
+
+    def list_setting_keys(self, prefix: str = "") -> list[str]:
+        """Setting keys that start with ``prefix`` exactly (no LIKE wildcards), sorted."""
+        with self._lock:
+            try:
+                rows = self._conn.execute(
+                    "SELECT key FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key",
+                    (len(prefix), prefix),
+                ).fetchall()
+            except sqlite3.Error as exc:
+                raise StorageError("Database read failed", detail=type(exc).__name__) from exc
+        return [str(r[0]) for r in rows]
 
     def get_meta(self, key: str) -> str | None:
         row = self._query_one("SELECT value FROM app_meta WHERE key = ?", (key,))
