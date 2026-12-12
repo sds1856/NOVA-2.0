@@ -1,0 +1,43 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+wheels/
+
+# --- Environments ---
+.venv/
+venv/
+
+# --- Tool caches ---
+.pytest_cache/
+.ruff_cache/
+.pyright/
+.coverage
+.coverage.*
+htmlcov/
+
+# --- Secrets: never commit (keys belong in Windows Credential Manager) ---
+.env
+.env.*
+*.key
+*.pem
+secrets.toml
+*.secret
+
+# --- Local user data (lives in %APPDATA%\NOVA, never in the repo) ---
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+user_config.toml
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
