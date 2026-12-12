@@ -150,3 +150,70 @@ class TestTargetsValidation:
         loaded = load_config(None, environ={"NOVA_CONNECTIVITY__TARGETS": f'["{bad}"]'})
         assert not loaded.ok
         assert loaded.settings.connectivity.targets == ()
+
+
+class TestKernelAndModules:
+    def test_defaults(self) -> None:
+        settings = NovaSettings()
+        assert settings.kernel.shutdown_timeout_s == 15.0
+        assert settings.kernel.event_queue_size == 1000
+        assert settings.modules == {}
+
+    def test_module_config_from_file(self, tmp_path: Path) -> None:
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(
+            '[modules.chat]\nenabled = false\n[modules.chat.options]\ngreeting = "hi"\n',
+            encoding="utf-8",
+        )
+        loaded = load_config(cfg, environ={})
+        assert loaded.ok, loaded.errors
+        chat = loaded.settings.modules["chat"]
+        assert chat.enabled is False
+        assert chat.options == {"greeting": "hi"}
+
+    def test_module_enabled_from_env(self) -> None:
+        loaded = load_config(
+            None,
+            environ={"NOVA_MODULES__CHAT__ENABLED": "true", "NOVA_KERNEL__STOP_TIMEOUT_S": "0.5"},
+        )
+        assert loaded.ok, loaded.errors
+        assert loaded.settings.modules["chat"].enabled is True
+        assert loaded.settings.kernel.stop_timeout_s == 0.5
+
+    def test_secret_like_option_keys_are_rejected_without_echoing_values(
+        self, tmp_path: Path
+    ) -> None:
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(
+            '[modules.chat.options]\nnested = [{ api_key = "cfg-secret-value-123456" }]\n',
+            encoding="utf-8",
+        )
+        loaded = load_config(cfg, environ={})
+        assert not loaded.ok
+        assert "secrets must never be put in config" in loaded.errors[0]
+        assert "api_key" in loaded.errors[0]
+        assert "cfg-secret-value-123456" not in loaded.errors[0]
+        assert loaded.settings.modules == {}
+
+    @pytest.mark.parametrize("name", ["Chat", "a.b", "a:b", "1x", "x" * 33])
+    def test_invalid_module_names(self, tmp_path: Path, name: str) -> None:
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(f'[modules."{name}"]\nenabled = true\n', encoding="utf-8")
+        loaded = load_config(cfg, environ={})
+        assert not loaded.ok
+        assert "invalid module name" in loaded.errors[0]
+
+    def test_unknown_module_config_key_is_an_error(self, tmp_path: Path) -> None:
+        cfg = tmp_path / "config.toml"
+        cfg.write_text("[modules.chat]\npermissions = ['secrets']\n", encoding="utf-8")
+        loaded = load_config(cfg, environ={})
+        assert not loaded.ok  # permissions can never come from config
+        assert loaded.settings.modules == {}
+
+    @pytest.mark.parametrize(
+        ("key", "value"), [("shutdown_timeout_s", "0"), ("event_queue_size", "1")]
+    )
+    def test_kernel_limits_validated(self, key: str, value: str) -> None:
+        loaded = load_config(None, environ={f"NOVA_KERNEL__{key.upper()}": value})
+        assert not loaded.ok
+        assert loaded.settings.kernel == NovaSettings().kernel

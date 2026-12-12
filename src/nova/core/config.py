@@ -74,11 +74,69 @@ class PrivacySettings(_Section):
     local_only: bool = False  # reserved; enforced by the AI layer (M5)
 
 
+class KernelSettings(_Section):
+    start_timeout_s: float = Field(default=10.0, ge=0.1, le=300)  # setup() and start() each
+    stop_timeout_s: float = Field(default=5.0, ge=0.1, le=300)  # stop() and teardown() each
+    shutdown_timeout_s: float = Field(default=15.0, ge=0.5, le=600)  # whole shutdown
+    event_queue_size: int = Field(default=1000, ge=10, le=100_000)  # per subscriber
+    handler_timeout_s: float = Field(default=5.0, ge=0.1, le=300)
+    handler_failure_limit: int = Field(default=5, ge=1, le=100)
+    max_restarts: int = Field(default=3, ge=0, le=20)
+    restart_window_s: float = Field(default=60.0, ge=1, le=3600)
+    loop_lag_warning_ms: int = Field(default=500, ge=10, le=60_000)
+    worker_threads: int = Field(default=4, ge=1, le=32)
+
+
+def _secret_like_keys(value: object, path: str) -> list[str]:
+    found: list[str] = []
+    if isinstance(value, Mapping):
+        items: Mapping[Any, Any] = value  # pyright: ignore[reportUnknownVariableType]
+        for key, item in items.items():
+            dotted = f"{path}.{key}"
+            if isinstance(key, str) and _SECRET_LIKE_KEY.search(key):
+                found.append(dotted)
+            found += _secret_like_keys(item, dotted)
+    elif isinstance(value, list):
+        seq: list[Any] = value  # pyright: ignore[reportUnknownVariableType]
+        for i, item in enumerate(seq):
+            found += _secret_like_keys(item, f"{path}[{i}]")
+    return found
+
+
+class ModuleConfig(_Section):
+    enabled: bool | None = None  # None = the module's own default
+    options: dict[str, Any] = Field(default_factory=lambda: {})
+
+    @field_validator("options")
+    @classmethod
+    def _no_secrets(cls, value: dict[str, Any]) -> dict[str, Any]:
+        found = _secret_like_keys(value, "options")
+        if found:
+            raise ValueError(
+                f"secrets must never be put in config ({', '.join(found)}); "
+                "NOVA stores them securely"
+            )
+        return value
+
+
+_MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
 class NovaSettings(_Section):
     logging: LoggingSettings = LoggingSettings()
     storage: StorageSettings = StorageSettings()
     connectivity: ConnectivitySettings = ConnectivitySettings()
     privacy: PrivacySettings = PrivacySettings()
+    kernel: KernelSettings = KernelSettings()
+    modules: dict[str, ModuleConfig] = Field(default_factory=lambda: {})
+
+    @field_validator("modules")
+    @classmethod
+    def _module_names(cls, value: dict[str, ModuleConfig]) -> dict[str, ModuleConfig]:
+        for name in value:
+            if not _MODULE_NAME.fullmatch(name):
+                raise ValueError(f"invalid module name {name[:40]!r}")
+        return value
 
 
 @dataclass(frozen=True, slots=True)

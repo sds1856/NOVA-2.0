@@ -34,3 +34,25 @@ offline_backoff_max_s = 60.0
 
 [privacy]
 local_only = false  # true = never contact any AI provider (enforced from M5)
+
+[kernel]
+start_timeout_s = 10.0       # each module's setup() and start() must finish within this
+stop_timeout_s = 5.0         # each module's stop() and teardown() must finish within this
+shutdown_timeout_s = 15.0    # the whole shutdown is bounded by this
+event_queue_size = 1000      # events queued per subscriber; when full, new events are dropped
+handler_timeout_s = 5.0      # one event handler call
+handler_failure_limit = 5    # consecutive handler failures before a subscriber is removed
+max_restarts = 3             # restarts allowed within restart_window_s (restart = "on_failure")
+restart_window_s = 60.0
+loop_lag_warning_ms = 500    # warn when the event loop is blocked this long
+worker_threads = 4           # threads for blocking work
+
+# Per-module settings. NOVA only runs its own built-in modules (no third-party plugins).
+# Example:
+#     [modules.example]
+#     enabled = false              # omit to use the module's default
+#     [modules.example.options]
+#     greeting = "hello"
+# Turning a module on or off from inside NOVA is saved in the database and takes
+# precedence over this file.
+[modules]
