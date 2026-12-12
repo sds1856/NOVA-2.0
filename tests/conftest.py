@@ -114,6 +114,16 @@ def _clean_global_state() -> Iterator[None]:  # pyright: ignore[reportUnusedFunc
     sys.excepthook, threading.excepthook = old_hook, old_thread_hook
 
 
+@pytest.fixture(autouse=True)
+def _release_fixture_modules() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
+    """Deliberately stuck test modules always get released, so no test leaves work behind."""
+    from tests.fixtures.modules import RELEASE
+
+    RELEASE.clear()
+    yield
+    RELEASE.set()
+
+
 @pytest.fixture
 def allow_test_reveal(monkeypatch: pytest.MonkeyPatch) -> None:
     """Opt-in: let test code call reveal_for_request(). Denied by default, as in NOVA."""

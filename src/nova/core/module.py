@@ -24,7 +24,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, ClassVar
 
-from nova.core.errors import EventBusError
+from nova.core.errors import EventBusError, PermissionDeniedError
 from nova.core.events import EventBus, Handler, Subscription
 from nova.core.module_storage import MODULE_NAME_PATTERN, ModuleStorage
 from nova.core.permissions import Permission, PermissionSet
@@ -194,8 +194,10 @@ class ModuleContext:
     def storage(self) -> ModuleStorage:
         """This module's own storage. Needs the ``storage.own`` permission."""
         if self._storage is None:
-            self.permissions.require(Permission.STORAGE_OWN, module=self.name)
-        assert self._storage is not None  # noqa: S101 - require() raised otherwise
+            raise PermissionDeniedError(
+                f"Module '{self.name}' does not have the 'storage.own' permission",
+                detail="declare it in the module manifest",
+            )
         return self._storage
 
     def spawn[T](self, coro: Coroutine[Any, Any, T], name: str) -> asyncio.Task[T]:

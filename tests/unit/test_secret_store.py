@@ -171,6 +171,7 @@ class TestVault:
     def test_vault_entry_released_with_the_object(self) -> None:
         from nova.core import secret_store
 
+        gc.collect()  # drop values other tests left for the collector, so the count is exact
         before = len(secret_store._VAULT)  # pyright: ignore[reportPrivateUsage]
         s = SecretValue("provider/demo", KEY)
         assert len(secret_store._VAULT) == before + 1  # pyright: ignore[reportPrivateUsage]
