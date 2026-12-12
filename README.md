@@ -2,9 +2,10 @@
 
 A modular, privacy-first personal AI desktop assistant for Windows.
 
-> **Status:** Phase 01 - Foundation, milestone **M2 (core services)**.
-> Configuration, secure logging, secret storage, the local database and connectivity
-> monitoring work. The desktop UI, AI providers and modules come in later milestones.
+> **Status:** Phase 01 - Foundation, milestone **M3 (kernel)**.
+> Configuration, secure logging, secret storage, the local database, connectivity
+> monitoring and the kernel (modules, events, supervised tasks, bounded shutdown) work.
+> The desktop UI, AI providers and the first feature modules come in later milestones.
 
 ## Principles
 
@@ -34,12 +35,21 @@ uv run nova
 # or
 uv run python -m nova
 
-# 4. Check every core service (secrets are never shown)
+# 4. Check every core service and the kernel (secrets are never shown)
 uv run nova --diagnose
+
+# 5. Keep NOVA running headless until Ctrl+C (or Ctrl+Break)
+uv run nova --run
 ```
 
 `nova --diagnose` exits with code 0 when every service is OK and 1 when any service runs
 in degraded mode. Code 2 means NOVA could not use its data folder.
+
+`nova --run` exits with 0 after a clean shutdown and 1 if anything went wrong while
+stopping (details in the log). Shutdown always finishes within
+`[kernel] shutdown_timeout_s` (15 s by default); a second Ctrl+C stops immediately. See
+[ADR-0004](docs/adr/0004-kernel-and-modules.md) for exactly what happens, including the
+rare forced exit when a worker thread cannot be stopped.
 
 ## Where NOVA keeps your data
 
@@ -101,13 +111,23 @@ src/nova/
     connectivity.py   privacy-first online/offline monitor
     health.py         OK / DEGRADED / FAILED service report
     errors.py         error types
+    kernel.py         starts/stops everything; bounded shutdown, signals
+    tasks.py          supervised tasks and worker threads
+    events.py         event bus (bounded per-subscriber queues)
+    registry.py       typed services shared between modules
+    module.py         the module API (manifest, lifecycle, context)
+    module_manager.py validation, dependency order, restarts, on/off
+    module_storage.py each module's own namespaced storage
+    permissions.py    module permissions (reserved ones always denied)
   ai/               provider interface, router, fallback chain
     providers/      one adapter per provider
   modules/          features (chat; later voice, memory, vision, PC control)
+    builtin.py        the explicit list of built-in modules (no plugins)
   ui/               PySide6 desktop UI
 tests/              unit, integration, ui, contract, fixtures
 config/             config.example.toml: every setting, documented (never secrets)
 docs/adr/           architecture decision records
+docs/modules.md     how to write a module
 ```
 
 ## Dependencies and licenses
