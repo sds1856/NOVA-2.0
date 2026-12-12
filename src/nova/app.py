@@ -385,7 +385,8 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--run",
         action="store_true",
-        help="run NOVA headless until Ctrl+C (exit code 0 = clean shutdown, 1 = problems)",
+        help="run NOVA headless until Ctrl+C (exit code 0 = clean shutdown, 1 = problems "
+        "while stopping, 2 = data folder unusable, 130 = second Ctrl+C during shutdown)",
     )
     return parser
 
@@ -486,8 +487,15 @@ def run_headless(
 ) -> int:
     """``nova --run``: start everything, run until Ctrl+C / SIGTERM / Ctrl+Break, then stop.
 
-    Exit codes: 0 clean shutdown; 1 problems (a module failed, a hook timed out, a task
-    refused to stop, forced exit); 2 data folder unusable; 130 interrupted twice.
+    Exit codes (the single definition; README and ADR-0004 repeat it):
+
+    * 0 (``EXIT_OK``): clean shutdown.
+    * 1 (``EXIT_DEGRADED``): stopped with problems (a module failed, a hook timed out, a
+      task refused to stop, or the bounded forced exit after the shutdown deadline).
+    * 2 (``EXIT_FATAL``): the data folder is unusable; nothing was started.
+    * 130 (``EXIT_INTERRUPTED``, 128 + SIGINT): a second Ctrl+C arrived while shutting
+      down. The kernel stops waiting, storage and logging are still closed (``finally``).
+      Repeated SIGTERM / Ctrl+Break are ignored: shutdown is bounded anyway.
     """
     stream = sys.stdout if out is None else out
     try:

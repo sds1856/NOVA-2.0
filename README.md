@@ -45,11 +45,18 @@ uv run nova --run
 `nova --diagnose` exits with code 0 when every service is OK and 1 when any service runs
 in degraded mode. Code 2 means NOVA could not use its data folder.
 
-`nova --run` exits with 0 after a clean shutdown and 1 if anything went wrong while
-stopping (details in the log). Shutdown always finishes within
-`[kernel] shutdown_timeout_s` (15 s by default); a second Ctrl+C stops immediately. See
-[ADR-0004](docs/adr/0004-kernel-and-modules.md) for exactly what happens, including the
-rare forced exit when a worker thread cannot be stopped.
+`nova --run` exit codes:
+
+| Code | Meaning |
+|------|---------|
+| 0    | Clean shutdown. |
+| 1    | Stopped with problems (a module failed, a hook timed out, a task refused to stop, or the rare forced exit when a worker thread cannot be stopped); details in the log. |
+| 2    | NOVA could not use its data folder; nothing was started. |
+| 130  | A second Ctrl+C arrived during shutdown: NOVA stops waiting and exits at once (storage and log are still closed). |
+
+Shutdown always finishes within `[kernel] shutdown_timeout_s` (15 s by default). Only
+Ctrl+C can interrupt a shutdown; repeating SIGTERM or Ctrl+Break is ignored. See
+[ADR-0004](docs/adr/0004-kernel-and-modules.md) for exactly what happens.
 
 ## Where NOVA keeps your data
 

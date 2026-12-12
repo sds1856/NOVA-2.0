@@ -38,7 +38,9 @@ STOP_SIGNAL_NAME = "SIGBREAK" if IS_WINDOWS else "SIGINT"
 
 
 class NovaProcess:
-    def __init__(self, args: list[str], home: Path) -> None:
+    def __init__(
+        self, args: list[str], home: Path, extra_env: dict[str, str] | None = None
+    ) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("NOVA_")}
         env.update(
             {
@@ -49,6 +51,7 @@ class NovaProcess:
                 "PYTHONIOENCODING": "utf-8",
             }
         )
+        env.update(extra_env or {})
         flags = 0
         if sys.platform == "win32":  # Ctrl+Break must reach only this process group
             flags = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -203,3 +206,75 @@ def test_stuck_thread_forces_a_bounded_exit_without_data_loss(tmp_path: Path) ->
     assert "FORCED EXIT: 1 worker thread(s) still running" in log
     assert "FORCED EXIT: storage closed; exiting with code 1" in log  # log was flushed
     assert "forced exit - a worker thread did not stop" in nova.output
+
+
+# --- repeated stop signals --------------------------------------------------------------
+# Exit-code contract (app.run_headless, README, ADR-0004): only a second Ctrl+C (SIGINT)
+# interrupts a running shutdown, with exit code 130; repeated SIGTERM / Ctrl+Break are
+# ignored and the shutdown finishes within its deadline as usual.
+
+LONG_STOP_ENV = {
+    # The hanging stop() would hold the shutdown for 30 s: only an interrupt ends it early.
+    "NOVA_KERNEL__SHUTDOWN_TIMEOUT_S": "60",
+    "NOVA_KERNEL__STOP_TIMEOUT_S": "30",
+}
+
+
+def start_hanging_stop(tmp_path: Path, extra_env: dict[str, str]) -> tuple[NovaProcess, Path]:
+    marker = tmp_path / "atexit-marker.txt"
+    nova = NovaProcess(
+        ["-m", "tests.fixtures.run_harness", "hanging_stop", str(marker)],
+        tmp_path / "home",
+        extra_env,
+    )
+    nova.wait_ready()
+    time.sleep(0.3)
+    return nova, marker
+
+
+def wait_for_log(nova: NovaProcess, text: str, timeout: float = 20.0) -> None:
+    log = nova.home / "logs" / "nova.log"
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if log.exists() and text in log.read_text(encoding="utf-8"):
+            return
+        time.sleep(0.05)
+    pytest.fail(f"log never showed {text!r}:\n{nova.output}")
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="a console Ctrl+C cannot be sent to one process on CI")
+def test_second_ctrl_c_interrupts_shutdown_with_exit_130(tmp_path: Path) -> None:
+    nova, marker = start_hanging_stop(tmp_path, LONG_STOP_ENV)
+    nova.interrupt(signal.SIGINT)
+    wait_for_log(nova, "Shutdown requested")  # first Ctrl+C: graceful shutdown under way
+    time.sleep(0.3)  # now stuck in the hanging stop() (up to 30 s)
+    code, elapsed = nova.wait_exit(nova.interrupt(signal.SIGINT))
+    assert code == 130, nova.output
+    assert elapsed < 5.0  # did not wait for the 30 s stop timeout
+    assert "NOVA 2.0 interrupted." in nova.output
+    assert "stopped cleanly" not in nova.output
+    assert marker.exists()  # normal interpreter exit, no os._exit
+    assert "Interrupted again during shutdown" in nova.log()  # log flushed and closed
+    assert "FORCED EXIT" not in nova.log()
+    data = nova.settings()  # database intact (integrity check) and data kept
+    assert data["module:recorder:started"] is True
+    assert data["module:recorder:runs"] == 1
+
+
+def test_repeated_break_or_sigterm_is_ignored_and_shutdown_stays_bounded(
+    tmp_path: Path,
+) -> None:
+    env = {"NOVA_KERNEL__SHUTDOWN_TIMEOUT_S": "60", "NOVA_KERNEL__STOP_TIMEOUT_S": "2"}
+    nova, marker = start_hanging_stop(tmp_path, env)
+    repeat = None if IS_WINDOWS else signal.SIGTERM  # Windows: Ctrl+Break twice
+    sent = nova.interrupt(repeat)
+    wait_for_log(nova, "Shutdown requested")
+    nova.interrupt(repeat)
+    code, elapsed = nova.wait_exit(sent)
+    assert code == 1, nova.output  # the hanging stop() timed out: "problems", not 130
+    assert elapsed >= 1.5  # the second signal did not cut the shutdown short
+    assert elapsed < 2.0 + 6.0
+    assert marker.exists()
+    assert "interrupted" not in nova.output
+    assert "stop() did not finish within 2s" in nova.log()
+    assert_recorder_data_saved(nova)

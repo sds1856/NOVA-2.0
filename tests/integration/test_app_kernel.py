@@ -18,8 +18,16 @@ import pytest
 from nova import app
 from nova.core.errors import StorageError
 from nova.core.module import ModuleContext
+from nova.core.storage import Storage
 from tests.fakes import memory_store_factory
-from tests.fixtures.modules import RELEASE, Recorder, StuckThread, make_module, refuse_cancellation
+from tests.fixtures.modules import (
+    RELEASE,
+    HangingStop,
+    Recorder,
+    StuckThread,
+    make_module,
+    refuse_cancellation,
+)
 
 
 class ForcedExit(Exception):  # noqa: N818 - stands in for os._exit in tests
@@ -221,3 +229,55 @@ def test_run_headless_fatal_data_path(tmp_path: Path, monkeypatch: pytest.Monkey
     blocker.write_text("x", encoding="utf-8")
     monkeypatch.setenv("NOVA_HOME", str(blocker / "home"))
     assert app.run_headless(hard_exit=fake_exit) == app.EXIT_FATAL
+
+
+@posix_only
+def test_run_headless_second_ctrl_c_exits_130_and_closes_storage(
+    nova_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_KERNEL__SHUTDOWN_TIMEOUT_S", "60")
+    monkeypatch.setenv("NOVA_KERNEL__STOP_TIMEOUT_S", "30")
+    closed: list[bool] = []
+    real_close = Storage.close
+
+    def spy_close(self: Storage, timeout: float | None = None) -> bool:
+        result = real_close(self, timeout)
+        closed.append(result)
+        return result
+
+    monkeypatch.setattr(Storage, "close", spy_close)
+    out = io.StringIO()
+    send_sigint_when_ready(out)  # first Ctrl+C: graceful shutdown, stuck in HangingStop
+    send_sigint_when_ready(out, delay=0.8)  # second Ctrl+C: interrupt the shutdown
+    start = time.monotonic()
+    code = app.run_headless(modules=[Recorder, HangingStop], out=out, hard_exit=fake_exit)
+    assert code == app.EXIT_INTERRUPTED == 130
+    assert time.monotonic() - start < 10  # not the 30 s stop timeout
+    assert "NOVA 2.0 interrupted." in out.getvalue()
+    assert "stopped cleanly" not in out.getvalue()
+    assert closed == [True]  # storage closed (and logging shut down) on this path too
+
+
+def test_exit_codes_are_defined_once_and_documented_consistently() -> None:
+    codes = {
+        app.EXIT_OK: "0",
+        app.EXIT_DEGRADED: "1",
+        app.EXIT_FATAL: "2",
+        app.EXIT_INTERRUPTED: "130",
+    }
+    assert list(codes) == [0, 1, 2, 130]
+    run_help = next(a.help for a in app.build_parser()._actions if "--run" in a.option_strings)
+    assert run_help is not None
+    for text in ("0 = clean shutdown", "1 = problems", "2 = data folder", "130 = second Ctrl+C"):
+        assert text in run_help
+    doc = app.run_headless.__doc__ or ""
+    for name in ("EXIT_OK", "EXIT_DEGRADED", "EXIT_FATAL", "EXIT_INTERRUPTED"):
+        assert name in doc
+    repo = Path(__file__).resolve().parents[2]
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    for code in codes.values():
+        assert f"| {code} " in readme
+    assert "a second Ctrl+C stops immediately" not in readme  # old, incomplete wording
+    adr = (repo / "docs" / "adr" / "0004-kernel-and-modules.md").read_text(encoding="utf-8")
+    for code in codes.values():
+        assert f"**{code}**" in adr

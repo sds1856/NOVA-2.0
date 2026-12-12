@@ -72,8 +72,20 @@ that ignores cancellation is abandoned after 1 s instead of hanging the exit.
 
 Signals: Ctrl+C (SIGINT), SIGTERM and Ctrl+Break (SIGBREAK, Windows) request a graceful
 shutdown. The signal handler only schedules work on the event loop (no logging, no
-locks: it can interrupt code that holds a lock). After the first Ctrl+C a second one
-interrupts immediately.
+locks: it can interrupt code that holds a lock). After the first Ctrl+C the handler
+restores Python's default SIGINT handler, so a second Ctrl+C raises `KeyboardInterrupt`:
+`nova --run` stops waiting, still closes storage and the log, prints
+`NOVA 2.0 interrupted.` and exits with **130** (128 + SIGINT, the shell convention).
+Repeated SIGTERM or Ctrl+Break are ignored; the shutdown is bounded anyway. A second
+Ctrl+C never triggers the `os._exit()` path below (the deadline has not passed); if a
+worker thread is stuck in a call that never returns, Python still waits for it at exit,
+so the bounded way out in that case is to let the first shutdown reach its deadline.
+
+`nova --run` exit codes: **0** clean shutdown; **1** stopped with problems (module failed,
+hook timeout, task refused to stop, forced exit); **2** data folder unusable; **130**
+second Ctrl+C during shutdown. This extends the original M3 acceptance criterion
+("0 when clean, 1 on problems") with the two cases it did not cover; the meaning of 0 and
+1 is unchanged.
 
 ### The `os._exit()` rule
 

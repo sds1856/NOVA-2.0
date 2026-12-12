@@ -301,7 +301,8 @@ class Kernel:
             # while it holds a lock (e.g. inside logging). So: no logging and no locks
             # here; only hand the work to the event loop.
             if signum == signal.SIGINT:
-                # A second Ctrl+C interrupts immediately (KeyboardInterrupt).
+                # A second Ctrl+C interrupts immediately (KeyboardInterrupt; `nova --run`
+                # then exits with 130).
                 signal.signal(signal.SIGINT, signal.default_int_handler)
             self.request_shutdown(f"signal {signal.Signals(signum).name}")
 
