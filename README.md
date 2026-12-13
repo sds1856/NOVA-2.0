@@ -58,6 +58,13 @@ overall health, the seven core services with the reason for any problem, the ker
 no connectivity targets are configured), privacy, version and uptime. Secret values
 never appear in it.
 
+The Settings page (Ctrl+4) changes the two preferences this version has: reduce motion
+(System follows Windows' animation setting; On or Off overrides it) and the tray icon.
+A choice made there is saved in NOVA's database and takes precedence over `[ui]` in
+`config.toml`; "Reset to config" removes it. The page also shows the configuration NOVA
+started with (read-only, without hosts, module options or secrets) and marks what
+arrives in later milestones.
+
 `nova --diagnose` exits with code 0 when every service is OK and 1 when any service runs
 in degraded mode. Code 2 means NOVA could not use its data folder.
 

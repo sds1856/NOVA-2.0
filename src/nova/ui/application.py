@@ -22,7 +22,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from nova.ui import platform, resources, theme
-from nova.ui.contracts import Backend, Phase, StatusSnapshot, UiUnavailableError
+from nova.ui.contracts import Backend, Phase, StatusSnapshot, UiPreferences, UiUnavailableError
 from nova.ui.main_window import MainWindow
 from nova.ui.qt_log import install_qt_message_handler
 from nova.ui.status_bridge import StatusBridge
@@ -71,9 +71,8 @@ class _Shell:
         self.window = MainWindow(backend)
         self.window.apply_status(backend.latest_status())
         self.tray: Tray | None = None
-        if backend.preferences().tray_icon and Tray.available():
-            self.tray = Tray(self.window, self.quit)
-            self.tray.show()
+        self.apply_tray(backend.preferences().tray_icon)
+        self.window.preferences_changed.connect(self._on_preferences_changed)
         self.bridge = StatusBridge(backend)
         self.bridge.status.connect(self._on_status)
         self._closing = False
@@ -103,6 +102,21 @@ class _Shell:
             QTimer.singleShot(0, lambda: self._on_status(latest))
         if on_shown is not None:
             QTimer.singleShot(0, lambda: on_shown(self.window))
+
+    def _on_preferences_changed(self, preferences: object) -> None:
+        if isinstance(preferences, UiPreferences):
+            self.apply_tray(preferences.tray_icon)
+
+    def apply_tray(self, wanted: bool) -> None:
+        """Show or remove the tray icon to match the ``tray_icon`` preference."""
+        if wanted and self.tray is None and Tray.available():
+            self.tray = Tray(self.window, self.quit)
+            self.tray.show()
+            logger.info("Tray icon shown")
+        elif not wanted and self.tray is not None:
+            self.tray.hide()
+            self.tray = None
+            logger.info("Tray icon removed")
 
     def _on_status(self, snapshot: StatusSnapshot) -> None:
         self.window.apply_status(snapshot)

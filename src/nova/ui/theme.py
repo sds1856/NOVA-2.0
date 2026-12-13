@@ -93,6 +93,14 @@ QWidget {{ color: {t.text}; }}
 QLabel[role="muted"] {{ color: {t.text_muted}; }}
 QLabel[role="faint"] {{ color: {t.text_faint}; }}
 QLabel[role="notice"] {{ color: {t.accent_bright}; }}
+QLabel[role="error"] {{ color: {t.error}; }}
+QPushButton {{
+    background: {t.surface_raised}; color: {t.text};
+    border: 1px solid {t.glass_border}; border-radius: 8px; padding: 6px 14px;
+}}
+QPushButton:hover {{ border-color: {t.accent}; }}
+QPushButton:focus {{ border-color: {t.focus}; }}
+QPushButton:disabled {{ color: {t.text_faint}; }}
 QPlainTextEdit {{ selection-background-color: {t.accent}; selection-color: #FFFFFF; }}
 QToolTip {{
     background: {t.surface_raised}; color: {t.text};

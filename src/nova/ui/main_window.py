@@ -40,11 +40,11 @@ from nova.ui.viewmodels.orb import resolve_reduced_motion
 from nova.ui.widgets.header import Header
 from nova.ui.widgets.pages import (
     MEMORY_NOTICE,
-    SETTINGS_NOTICE,
     SKILLS_NOTICE,
     ChatPage,
     PlaceholderPage,
 )
+from nova.ui.widgets.settings_page import SettingsPage
 from nova.ui.widgets.sidebar import Sidebar
 from nova.ui.widgets.status_panel import StatusPanel
 
@@ -68,6 +68,7 @@ def _drawer_shadow(parent: QWidget) -> QGraphicsDropShadowEffect:
 
 class MainWindow(QMainWindow):
     closed = Signal()
+    preferences_changed = Signal(object)  # UiPreferences, after a successful save
 
     def __init__(self, backend: Backend) -> None:
         super().__init__()
@@ -96,11 +97,12 @@ class MainWindow(QMainWindow):
         self.header = Header(content)
         self.stack = QStackedWidget(content)
         self.chat_page = ChatPage(self.stack)
+        self.settings_page = SettingsPage(backend, self.stack)
         self.pages: dict[str, QWidget] = {
             "chat": self.chat_page,
             "memory": PlaceholderPage("Memory", "brain", MEMORY_NOTICE, self.stack),
             "skills": PlaceholderPage("Skills", "puzzle", SKILLS_NOTICE, self.stack),
-            "settings": PlaceholderPage("Settings", "settings", SETTINGS_NOTICE, self.stack),
+            "settings": self.settings_page,
         }
         for page in self.pages.values():
             self.stack.addWidget(page)
@@ -117,6 +119,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.root)
 
         self.sidebar.page_selected.connect(self.show_page)
+        self.settings_page.preferences_changed.connect(self._on_preferences_changed)
         self.header.status_toggle.clicked.connect(self.toggle_status)
         self.status_panel.close_button.clicked.connect(self.close_drawer)
         for page in PAGES:
@@ -162,6 +165,7 @@ class MainWindow(QMainWindow):
             self._last_sequence = snapshot.sequence
         self.chat_page.apply_status(snapshot)
         self.status_panel.apply_status(snapshot)
+        self.settings_page.apply_status(snapshot)
         if snapshot is not None:
             self.sidebar.set_version(f"{snapshot.app_name} · {snapshot.version}")
 
@@ -176,7 +180,16 @@ class MainWindow(QMainWindow):
     def refresh_motion(self) -> None:
         """Apply NOVA's reduce_motion setting and Windows' animation setting (checked
         again whenever the window is activated, so a change in Windows is picked up)."""
-        self.chat_page.set_reduced_motion(self.reduced_motion)
+        system = platform.system_prefers_reduced_motion()
+        preference = self._backend.preferences().reduce_motion
+        self.chat_page.set_reduced_motion(resolve_reduced_motion(preference, system))
+        self.settings_page.set_system_motion(system)
+
+    def _on_preferences_changed(self, preferences: object) -> None:
+        """A preference was saved in Settings: apply motion now; the application shell
+        adds or removes the tray icon."""
+        self.refresh_motion()
+        self.preferences_changed.emit(preferences)
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
         super().changeEvent(event)

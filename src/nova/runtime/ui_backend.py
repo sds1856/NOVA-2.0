@@ -14,7 +14,10 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
+
+from pydantic import BaseModel
 
 from nova.core.config import NovaSettings
 from nova.core.connectivity import ConnectivityMonitor
@@ -24,12 +27,19 @@ from nova.core.kernel import Kernel
 from nova.core.redaction import REDACTOR
 from nova.core.storage import Storage
 from nova.ui.contracts import (
+    REDUCE_MOTION_CHOICES,
+    ConfigEntry,
+    ConfigSection,
+    ConfigurationView,
     Health,
     KernelStatus,
     ModuleInfo,
     NetworkState,
     NetworkStatus,
     Phase,
+    PreferenceSource,
+    PreferenceState,
+    SaveResult,
     ServiceStatus,
     StatusListener,
     StatusSnapshot,
@@ -40,10 +50,77 @@ logger = logging.getLogger("nova.runtime")
 
 WINDOW_STATE_KEY = "ui:window_geometry"
 MAX_WINDOW_STATE_CHARS = 8_192
+REDUCE_MOTION_KEY = "ui:reduce_motion"
+TRAY_ICON_KEY = "ui:tray_icon"
+# The configuration sections shown read-only in the Settings page, in this order.
+CONFIG_SECTIONS = ("ui", "privacy", "connectivity", "logging", "storage", "kernel")
+SAVE_FAILED = "Could not save the setting ({reason}). The previous value stays in effect."
+INVALID_VALUE = "That is not a valid value for this setting; nothing was changed."
 
 
 def _text(value: str) -> str:
     return REDACTOR.redact(value)
+
+
+def _valid_preferences(preferences: object) -> bool:
+    return (
+        isinstance(preferences, UiPreferences)
+        and preferences.reduce_motion in REDUCE_MOTION_CHOICES
+        and type(preferences.tray_icon) is bool
+    )
+
+
+def _valid_saved(name: str, value: object) -> bool:
+    if name == "reduce_motion":
+        return isinstance(value, str) and value in REDUCE_MOTION_CHOICES
+    return isinstance(value, bool)
+
+
+def _with(
+    state: PreferenceState, name: str, value: object, source: PreferenceSource
+) -> PreferenceState:
+    if name == "reduce_motion":
+        prefs = replace(state.preferences, reduce_motion=value)  # type: ignore[arg-type]
+        return replace(state, preferences=prefs, reduce_motion_source=source)
+    prefs = replace(state.preferences, tray_icon=bool(value))
+    return replace(state, preferences=prefs, tray_icon_source=source)
+
+
+def _display(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return f"{value:g}"
+    return _text(str(value))
+
+
+def _entries(section: BaseModel) -> tuple[ConfigEntry, ...]:
+    entries: list[ConfigEntry] = []
+    for key, value in section:
+        if key == "targets" and isinstance(value, tuple):
+            count = len(value)  # pyright: ignore[reportUnknownArgumentType]
+            text = (
+                "none (no network checks, zero network traffic)"
+                if count == 0
+                else f"{count} configured (hosts are not shown)"
+            )
+        else:
+            text = _display(value)
+        entries.append(ConfigEntry(key, text))
+    return tuple(entries)
+
+
+def _module_entries(settings: NovaSettings) -> tuple[ConfigEntry, ...]:
+    """Module names and on/off only: module options are never shown."""
+    if not settings.modules:
+        return (ConfigEntry("(none)", "no module settings"),)
+    entries: list[ConfigEntry] = []
+    for name, module in settings.modules.items():
+        state = {True: "on", False: "off", None: "module default"}[module.enabled]
+        if module.options:
+            state += f"; {len(module.options)} option(s), not shown"
+        entries.append(ConfigEntry(_text(name), state))
+    return tuple(entries)
 
 
 class CoreUiBackend:
@@ -60,6 +137,9 @@ class CoreUiBackend:
         version: str,
         phase: Callable[[], Phase],
         clock: Callable[[], float] = time.monotonic,
+        config_file: Path | None = None,
+        config_sources: tuple[str, ...] = (),
+        config_problems: tuple[str, ...] = (),
     ) -> None:
         self._health = health
         self._kernel = kernel
@@ -76,6 +156,10 @@ class CoreUiBackend:
         self._sequence = 0
         self._latest: StatusSnapshot | None = None
         self._listeners: list[StatusListener] = []
+        self._config_file = config_file
+        self._config_sources = config_sources
+        self._config_problems = config_problems
+        self._preferences = self._load_preferences()
 
     # ------------------------------------------------------------------ snapshots
 
@@ -138,7 +222,98 @@ class CoreUiBackend:
     # ------------------------------------------------------------------ Backend protocol
 
     def preferences(self) -> UiPreferences:
-        return UiPreferences()
+        with self._lock:
+            return self._preferences.preferences
+
+    def preference_state(self) -> PreferenceState:
+        with self._lock:
+            return self._preferences
+
+    def save_preferences(self, preferences: UiPreferences) -> SaveResult:
+        """Validate, then save only what changed under ``ui:`` keys. A storage failure
+        leaves the previous values in effect; the result explains it."""
+        if not _valid_preferences(preferences):
+            logger.warning("A UI preference change was refused: invalid value")
+            return SaveResult(False, INVALID_VALUE, self.preference_state())
+        with self._lock:
+            current = self._preferences
+            changes: list[tuple[str, str, object]] = []
+            if preferences.reduce_motion != current.preferences.reduce_motion:
+                changes.append(("reduce_motion", REDUCE_MOTION_KEY, preferences.reduce_motion))
+            if preferences.tray_icon != current.preferences.tray_icon:
+                changes.append(("tray_icon", TRAY_ICON_KEY, preferences.tray_icon))
+            if not changes:
+                return SaveResult(True, "No change.", current)
+            state = current
+            for name, key, value in changes:
+                try:
+                    self._storage.set_setting(key, value)
+                except NovaError as exc:
+                    logger.warning("UI preference %s not saved: %s", name, exc)
+                    self._preferences = state
+                    return SaveResult(False, SAVE_FAILED.format(reason=_text(str(exc))), state)
+                state = _with(state, name, value, "saved")
+                logger.info("UI preference saved: %s = %s", name, value)
+            self._preferences = state
+            return SaveResult(True, "Saved.", state)
+
+    def reset_preferences(self) -> SaveResult:
+        with self._lock:
+            try:
+                for key in (REDUCE_MOTION_KEY, TRAY_ICON_KEY):
+                    self._storage.delete_setting(key)
+            except NovaError as exc:
+                logger.warning("UI preferences not reset: %s", exc)
+                self._preferences = self._load_preferences()
+                return SaveResult(
+                    False,
+                    f"Could not reset the settings ({_text(str(exc))}).",
+                    self._preferences,
+                )
+            self._preferences = self._load_preferences()
+            logger.info("UI preferences reset to the configuration")
+            return SaveResult(True, "Settings reset.", self._preferences)
+
+    def _load_preferences(self) -> PreferenceState:
+        """Saved choice > config.toml / environment > built-in default. A saved value
+        that cannot be read or is not valid is ignored (and said so), never fatal."""
+        config = self._settings.ui
+        given = config.model_fields_set
+        state = PreferenceState(
+            UiPreferences(config.reduce_motion, config.tray_icon),
+            "config" if "reduce_motion" in given else "default",
+            "config" if "tray_icon" in given else "default",
+        )
+        problems: list[str] = []
+        for name, key in (("reduce_motion", REDUCE_MOTION_KEY), ("tray_icon", TRAY_ICON_KEY)):
+            try:
+                saved = self._storage.get_setting(key)
+            except NovaError as exc:
+                logger.warning("Saved UI preference %s could not be read: %s", name, exc)
+                problems.append(f"The saved '{name}' choice could not be read; using the config.")
+                continue
+            if saved is None:
+                continue
+            if _valid_saved(name, saved):
+                state = _with(state, name, saved, "saved")
+            else:
+                logger.warning("Saved UI preference %s is not valid and is ignored", name)
+                problems.append(f"The saved '{name}' choice was not valid and is ignored.")
+        return replace(state, problems=tuple(problems))
+
+    def configuration(self) -> ConfigurationView:
+        sections = [
+            ConfigSection(name, _entries(getattr(self._settings, name))) for name in CONFIG_SECTIONS
+        ]
+        sections.append(ConfigSection("modules", _module_entries(self._settings)))
+        path = self._config_file
+        return ConfigurationView(
+            config_file=_text(str(path)) if path is not None else "",
+            config_file_present=path is not None and path.is_file(),
+            sources=tuple(_text(source) for source in self._config_sources),
+            problems=tuple(_text(problem) for problem in self._config_problems),
+            sections=tuple(sections),
+        )
 
     def latest_status(self) -> StatusSnapshot | None:
         with self._lock:

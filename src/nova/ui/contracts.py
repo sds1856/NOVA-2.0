@@ -99,12 +99,62 @@ class StatusSnapshot:
     uptime_s: float
 
 
+REDUCE_MOTION_CHOICES: tuple[ReduceMotion, ...] = ("system", "on", "off")
+PreferenceSource = Literal["default", "config", "saved"]
+
+
 @dataclass(frozen=True, slots=True)
 class UiPreferences:
-    """The ``[ui]`` settings."""
+    """The ``[ui]`` settings: the only two preferences the window may change."""
 
     reduce_motion: ReduceMotion = "system"
     tray_icon: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class PreferenceState:
+    """The preferences in effect and where each one comes from: a choice saved from the
+    Settings page (``saved``), ``config.toml`` / environment (``config``) or the
+    built-in default. ``problems`` explains anything that was ignored."""
+
+    preferences: UiPreferences
+    reduce_motion_source: PreferenceSource = "default"
+    tray_icon_source: PreferenceSource = "default"
+    problems: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SaveResult:
+    """The outcome of a preference change. ``ok`` False: nothing changed, and
+    ``message`` says why (never a raw exception or a secret)."""
+
+    ok: bool
+    message: str
+    state: PreferenceState
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigEntry:
+    key: str
+    value: str  # display text; lists of hosts are summarised, never echoed
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigSection:
+    name: str  # the [section] name in config.toml
+    entries: tuple[ConfigEntry, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigurationView:
+    """The configuration in effect, read-only, for display. Built from the validated
+    settings and passed through NOVA's redactor; secrets are never in configuration."""
+
+    config_file: str
+    config_file_present: bool
+    sources: tuple[str, ...]
+    problems: tuple[str, ...]
+    sections: tuple[ConfigSection, ...]
 
 
 StatusListener = Callable[[StatusSnapshot], None]
@@ -119,6 +169,23 @@ class Backend(Protocol):
 
     def preferences(self) -> UiPreferences:
         """The UI preferences in effect."""
+        ...
+
+    def preference_state(self) -> PreferenceState:
+        """The preferences in effect, with where each one comes from."""
+        ...
+
+    def save_preferences(self, preferences: UiPreferences) -> SaveResult:
+        """Validate and save (in NOVA's database, ``ui:`` keys). Never raises for bad
+        input or a storage failure: the result says what happened."""
+        ...
+
+    def reset_preferences(self) -> SaveResult:
+        """Forget the saved choices: ``config.toml`` or the defaults apply again."""
+        ...
+
+    def configuration(self) -> ConfigurationView:
+        """The configuration in effect, read-only."""
         ...
 
     def latest_status(self) -> StatusSnapshot | None:

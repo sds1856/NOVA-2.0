@@ -74,6 +74,14 @@ class PrivacySettings(_Section):
     local_only: bool = False  # reserved; enforced by the AI layer (M5)
 
 
+class UiSettings(_Section):
+    """The desktop window's preferences (only these two are approved). A choice made in
+    NOVA's Settings page is saved in the database and takes precedence over this file."""
+
+    reduce_motion: Literal["system", "on", "off"] = "system"
+    tray_icon: bool = True
+
+
 class KernelSettings(_Section):
     start_timeout_s: float = Field(default=10.0, ge=0.1, le=300)  # setup() and start() each
     stop_timeout_s: float = Field(default=5.0, ge=0.1, le=300)  # stop() and teardown() each
@@ -128,6 +136,7 @@ class NovaSettings(_Section):
     connectivity: ConnectivitySettings = ConnectivitySettings()
     privacy: PrivacySettings = PrivacySettings()
     kernel: KernelSettings = KernelSettings()
+    ui: UiSettings = UiSettings()
     modules: dict[str, ModuleConfig] = Field(default_factory=lambda: {})
 
     @field_validator("modules")

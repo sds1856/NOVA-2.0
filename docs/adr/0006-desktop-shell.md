@@ -122,13 +122,46 @@ Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
   only when its own text changed, so the usual snapshot every second repaints nothing;
   a hidden panel repaints nothing at all.
 
+### The Settings page (M4.8)
+
+- Five sections: Appearance (information: the look is fixed in this version), Animation
+  and Accessibility, System Preferences, Configuration (read-only) and Privacy and
+  Connectivity (information only). Every item carries a badge: **Active** (works now),
+  **Read-only** (changed only in `config.toml`) or **Later milestone** (AI providers and
+  API keys, voice input, memory). A later feature never gets a control that pretends to
+  work.
+- Only the two approved preferences can be changed: `reduce_motion` (System / On / Off,
+  a segmented control; arrow keys move between choices) and `tray_icon` (a switch;
+  disabled, with the reason, where the desktop has no notification area).
+- Precedence: **saved choice > `config.toml` / `NOVA_UI__*` > default**, the same rule
+  as turning a module on or off. A change is saved through the backend in NOVA's
+  database under `ui:reduce_motion` and `ui:tray_icon`; only the value that changed is
+  written. The page shows where each value comes from ("Saved in NOVA", "From
+  config.toml", "Default"), and "Reset to config" deletes the saved choices.
+- `Backend.save_preferences` validates its input (only the approved values, a real
+  bool) and never raises: an invalid value or a storage error returns a failed
+  `SaveResult` with the previous state, which stays in effect; the page puts the control
+  back and shows the reason. A saved value that cannot be read or is not valid is
+  ignored at start-up and named on the page; NOVA still starts.
+- A successful change takes effect at once: reduce motion re-resolves the orb and the
+  chat scrolling (with Windows' setting for "System"); the tray icon is added or
+  removed.
+- Configuration is a frozen `ConfigurationView` built by the backend from the settings
+  in effect: `[ui]`, `[privacy]`, `[connectivity]`, `[logging]`, `[storage]`, `[kernel]`
+  and module names with on/off. Connectivity hosts are shown as a count only and module
+  options never; every value passes through the redactor. The page shows it in
+  selectable, non-editable labels: nothing on the page writes `config.toml`.
+- The network and privacy lines use the same words as the status panel and follow the
+  same snapshots.
+
 ### Scope guards (M4)
 
-- Chat is UI only and not saved; after each message a local system notice says that AI
-  functionality arrives in M5. No reply is ever simulated.
+- Chat is UI only and not saved; the first message of a conversation is followed by a
+  local system notice that AI functionality arrives in M5. No reply is ever simulated.
 - The microphone button only shows "Voice input arrives in a later milestone". It has no
   listening state; PySide6-Essentials does not even include QtMultimedia.
-- UI preferences: `[ui] reduce_motion` and `tray_icon` only. Window geometry is stored in
+- UI preferences: `[ui] reduce_motion` and `tray_icon` only (set in `config.toml` or on
+  the Settings page). Window geometry is stored in
   NOVA's database (`ui:` keys), not in `QSettings` (which would use the Windows registry,
   against ADR-0001).
 - No network classes in the UI; zero network traffic by default is unchanged.

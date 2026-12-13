@@ -697,6 +697,9 @@ def run_gui(
         app_name=APP_NAME,
         version=__version__,
         phase=lambda: host.phase,
+        config_file=services.paths.config_file,
+        config_sources=services.config.sources,
+        config_problems=(*services.config.errors, *services.config.warnings),
     )
     host.on_tick = backend.refresh
     signals = _GuiSignals(host)

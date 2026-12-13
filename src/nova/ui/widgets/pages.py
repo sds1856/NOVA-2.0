@@ -28,7 +28,6 @@ MEMORY_NOTICE = (
     "nothing you type is saved."
 )
 SKILLS_NOTICE = "Skills arrive in a later milestone. No skills are installed yet."
-SETTINGS_NOTICE = "Settings for the desktop window are on the way."
 KEY_HINT = "Enter to send  ·  Shift+Enter for a new line"
 HINT_MS = 6000  # how long a notice replaces the key hint
 ORB_MIN = 160

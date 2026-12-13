@@ -47,6 +47,12 @@ restart_window_s = 60.0
 loop_lag_warning_ms = 500    # warn when the event loop is blocked this long
 worker_threads = 4           # threads for blocking work
 
+[ui]
+# The desktop window (nova --gui). Changing these in NOVA's Settings page saves your
+# choice in the database, which then takes precedence over this file.
+reduce_motion = "system"  # "system" follows Windows' animation setting; "on" or "off"
+tray_icon = true          # show NOVA in the notification area (Show/Hide and Quit)
+
 # Per-module settings. NOVA only runs its own built-in modules (no third-party plugins).
 # Example:
 #     [modules.example]
