@@ -400,6 +400,30 @@ def test_right_click_copy_message(page: ChatPage) -> None:
     assert QGuiApplication.clipboard().text() == "first message"
 
 
+def test_the_menu_key_opens_the_menu_for_the_focused_message(page: ChatPage) -> None:
+    for text in ("first message", "second message"):
+        send(page, text)
+    QGuiApplication.clipboard().clear()
+    view = page.conversation
+    view.setFocus(Qt.FocusReason.TabFocusReason)
+    view.setCurrentIndex(view.message_model.index(2, 0))  # "second message"
+    nowhere = QPoint(-50, -50)  # the Menu key's position is not over any message
+    event = QContextMenuEvent(
+        QContextMenuEvent.Reason.Keyboard, nowhere, view.viewport().mapToGlobal(nowhere)
+    )
+    QApplication.sendEvent(view.viewport(), event)
+    menu = view.context_menu
+    assert menu is not None
+    assert menu.isVisible()
+    box = view.visualRect(view.message_model.index(2, 0))
+    top = view.viewport().mapToGlobal(box.topLeft()).y()
+    assert top <= menu.pos().y() <= top + box.height()  # next to the focused message
+    (action,) = menu.actions()
+    action.trigger()
+    menu.close()
+    assert QGuiApplication.clipboard().text() == "second message"
+
+
 def test_right_click_outside_a_message_opens_no_menu(page: ChatPage) -> None:
     send(page, "only one")
     view = page.conversation

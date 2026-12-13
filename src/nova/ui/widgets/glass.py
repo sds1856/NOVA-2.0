@@ -19,7 +19,18 @@ class GlassPanel(QFrame):
     def __init__(self, parent: QWidget | None = None, *, radius: float = RADIUS) -> None:
         super().__init__(parent)
         self._radius = radius
+        self._focus_ring = False
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+
+    @property
+    def focus_ring(self) -> bool:
+        return self._focus_ring
+
+    def set_focus_ring(self, shown: bool) -> None:
+        """A keyboard focus ring around the panel (its owner decides when)."""
+        if shown != self._focus_ring:
+            self._focus_ring = shown
+            self.update()
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
@@ -36,5 +47,10 @@ class GlassPanel(QFrame):
             painter.setBrush(gradient)
             painter.setPen(QPen(QColor(255, 255, 255, 20), 1.0))
             painter.drawRoundedRect(rect, self._radius, self._radius)
+            if self._focus_ring:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor(TOKENS.focus), 1.5))
+                ring = rect.adjusted(1.5, 1.5, -1.5, -1.5)
+                painter.drawRoundedRect(ring, self._radius - 1.5, self._radius - 1.5)
         finally:
             painter.end()

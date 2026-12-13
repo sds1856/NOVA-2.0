@@ -30,7 +30,9 @@ def contrast(foreground: str, background: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
-@pytest.mark.parametrize("token", ["text", "text_muted", "error", "warning", "ok", "accent_bright"])
+@pytest.mark.parametrize(
+    "token", ["text", "text_muted", "text_faint", "error", "warning", "ok", "accent_bright"]
+)
 @pytest.mark.parametrize("surface", ["background", "surface", "surface_raised"])
 def test_text_colours_meet_wcag_aa(token: str, surface: str) -> None:
     t = theme.TOKENS

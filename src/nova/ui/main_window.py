@@ -17,6 +17,7 @@ import logging
 from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QMainWindow,
@@ -147,14 +148,35 @@ class MainWindow(QMainWindow):
         return next(key for key, page in self.pages.items() if page is current)
 
     def show_page(self, key: str) -> None:
-        self.stack.setCurrentWidget(self.pages[key])
+        page = self.pages[key]
+        self.stack.setCurrentWidget(page)
         self.sidebar.select(key)
         self.header.title.setText(next(p.title for p in PAGES if p.key == key))
+        focused = QApplication.focusWidget()
+        if focused is not None and self.isAncestorOf(focused) and not focused.isVisible():
+            # Focus was on the page just hidden: keystrokes must never go to a hidden
+            # field. The sidebar button of the new page takes it (Tab goes on from there).
+            self.sidebar.buttons[key].setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _open_by_shortcut(self, key: str) -> None:
         self.show_page(key)
+        self.focus_page(key, Qt.FocusReason.ShortcutFocusReason)
+
+    def focus_page(self, key: str, reason: Qt.FocusReason) -> None:
+        """Put keyboard focus where work on a page starts: the message field, the first
+        setting, or the placeholder page itself (a screen reader then reads its notice)."""
+        page = self.pages[key]
+        current = QApplication.focusWidget()
+        if current is not None and (current is page or page.isAncestorOf(current)):
+            # Qt may already have moved focus here when the old page was hidden; focus
+            # again with this reason so keyboard users get their focus ring.
+            current.clearFocus()
         if key == "chat":
-            self.chat_page.focus_input(Qt.FocusReason.ShortcutFocusReason)
+            self.chat_page.focus_input(reason)
+        elif key == "settings":
+            self.settings_page.focus_first(reason)
+        else:
+            page.setFocus(reason)
 
     def apply_status(self, snapshot: StatusSnapshot | None) -> None:
         """Show a snapshot. One older than the last shown is ignored: the start-up

@@ -30,7 +30,7 @@ class Tokens:
     divider: str = "#1C1C24"
     text: str = "#ECECF1"
     text_muted: str = "#A1A1AE"
-    text_faint: str = "#767684"
+    text_faint: str = "#8B8B99"
     accent: str = "#E11D48"  # crimson
     accent_bright: str = "#FF4D6A"
     accent_dim: str = "#4C0519"
@@ -114,6 +114,16 @@ QScrollBar::handle:vertical:hover {{ background: {t.text_faint}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 """
+
+
+def scroll_focus_style(tokens: Tokens = TOKENS) -> str:
+    """A scroll area reached with Tab shows a focus outline (keyboard users scroll it
+    with the arrow keys). The border is always there, transparent until focused, so the
+    content never shifts."""
+    return (
+        f" QScrollArea {{ border: 1px solid transparent; border-radius: 6px; }}"
+        f" QScrollArea:focus {{ border-color: {tokens.focus}; }}"
+    )
 
 
 def apply_theme(app: QApplication) -> None:

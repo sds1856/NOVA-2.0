@@ -4,7 +4,7 @@ here pretends to work."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent
+from PySide6.QtGui import QFocusEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from nova.ui import resources, theme
@@ -18,7 +18,9 @@ from nova.ui.viewmodels.chat import (
     too_long_notice,
 )
 from nova.ui.viewmodels.core_state import core_headline
+from nova.ui.widgets.announce import announce
 from nova.ui.widgets.chat_view import ChatView
+from nova.ui.widgets.focus import is_keyboard_focus
 from nova.ui.widgets.glass import GlassPanel
 from nova.ui.widgets.input_bar import InputBar
 from nova.ui.widgets.orb import OrbWidget
@@ -39,10 +41,13 @@ COLUMN_MAX = 860
 class PlaceholderPage(QWidget):
     def __init__(self, title: str, icon_name: str, notice: str, parent: QWidget | None = None):
         super().__init__(parent)
+        # Focusable (Tab, or Ctrl+2 / Ctrl+3), so a screen reader reads the notice.
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setAccessibleName(title)
+        self.setAccessibleDescription(notice)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 8, 0, 0)
-        card = GlassPanel(self)
+        self.card = card = GlassPanel(self)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(28, 28, 28, 28)
         layout.setSpacing(12)
@@ -65,6 +70,14 @@ class PlaceholderPage(QWidget):
         for widget in (icon, heading, self.notice):
             layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignHCenter)
         outer.addWidget(card, 1)
+
+    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802 - Qt API
+        self.card.set_focus_ring(is_keyboard_focus(event))
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802 - Qt API
+        self.card.set_focus_ring(False)
+        super().focusOutEvent(event)
 
 
 class ChatPage(QWidget):
@@ -136,9 +149,13 @@ class ChatPage(QWidget):
 
     def apply_status(self, snapshot: StatusSnapshot | None) -> None:
         headline = core_headline(snapshot)
+        previous = self.headline.text()
         self.headline.setText(headline.title)
         self.detail.setText(headline.detail)
         self.orb.set_core_state(headline.state)
+        if previous and previous != headline.title:  # not the first one, never repeated
+            text = f"NOVA: {headline.title}. {headline.detail}".strip()
+            announce(self.headline, text)
 
     def set_reduced_motion(self, reduced: bool) -> None:
         self.orb.set_reduced_motion(reduced)
@@ -170,10 +187,13 @@ class ChatPage(QWidget):
         self._layout.setStretch(5, 1 - spare)
 
     def _on_submitted(self, text: str) -> None:
+        notice_before = self.chat.notice_shown
         result = self.chat.submit(text)
         if result is SubmitResult.SENT:
             self.input_bar.clear()
             self._reset_hint()
+            if not notice_before and self.chat.notice_shown:
+                announce(self.conversation, SYSTEM_NOTICE)
         elif result is SubmitResult.TOO_LONG:
             self.show_hint(too_long_notice(text))
 
@@ -239,9 +259,3 @@ def _restyle(widget: QWidget) -> None:
     style = widget.style()
     style.unpolish(widget)
     style.polish(widget)
-
-
-def announce(widget: QWidget, text: str) -> None:
-    """Ask screen readers to read ``text`` (a polite announcement)."""
-    event = QAccessibleAnnouncementEvent(widget, text)
-    QAccessible.updateAccessibility(event)

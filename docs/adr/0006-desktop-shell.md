@@ -20,10 +20,13 @@ app.py (composition root; the only place that wires UI and core; keeps os._exit 
  │    kernel_thread.py  own asyncio loop, bounded start/stop
  │    ui_backend.py     turns core state into UI snapshots, runs UI commands
  └─ ui/        PySide6 only; never imports nova.core, nova.app, nova.runtime or nova.modules
-      contracts.py   Backend protocol + frozen snapshot types (no Qt, no core imports)
-      bridge.py      moves snapshots onto the Qt GUI thread
-      viewmodels/    UI logic without Qt
-      widgets/ theme/ platform/ assets/
+      contracts.py      Backend protocol + frozen snapshot types (no Qt, no core imports)
+      status_bridge.py  moves snapshots onto the Qt GUI thread
+      application.py    the window session (tray, start-up, shutdown)
+      main_window.py    pages, responsive layout, focus, saved geometry
+      viewmodels/       UI logic without Qt (chat, orb, layout, status panel, settings)
+      widgets/          painted widgets (orb, sidebar, chat, status panel, settings)
+      theme.py resources.py tray.py qt_log.py platform/ assets/
 ```
 
 - Qt owns the main thread; the kernel runs on its own thread with its own asyncio loop.
@@ -153,6 +156,47 @@ Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
   selectable, non-editable labels: nothing on the page writes `config.toml`.
 - The network and privacy lines use the same words as the status panel and follow the
   same snapshots.
+
+### Accessibility and polish (M4.9)
+
+- **Keyboard:** every page has one Tab cycle in reading order (sidebar, header button
+  when shown, page content, status panel) and Shift+Tab mirrors it. The sidebar is a
+  single Tab stop on the current page ("roving" focus): Up/Down/Left/Right and
+  Home/End move between pages and open them. Ctrl+1 to Ctrl+4 open a page and put focus
+  where work starts (message field; Memory and Skills pages themselves, which a screen
+  reader reads with their notice; the selected Reduce motion choice). Focus never stays
+  on a hidden page. Esc closes the status drawer and returns focus to its button. In
+  the conversation, Up/Down move between messages, Ctrl+C copies one and the Menu key /
+  Shift+F10 opens "Copy message" next to it.
+- **Focus rings** (crimson, 1.5 px) are drawn for keyboard focus only: buttons, nav
+  items, segments, the switch, messages, placeholder pages and the two scroll areas.
+- **Names:** every focusable widget and every button has an accessible name; the orb
+  has a description of its real state.
+- **Announcements** (`widgets/announce.py`, Qt's `QAccessibleAnnouncementEvent`): NOVA's
+  notice after the first message of a conversation, the input hints, every Settings
+  result (failures assertively) and a change of the core headline (for example "NOVA:
+  Degraded"). Only on change, never on a timer; the text comes from the same redacted
+  view models as the labels.
+- **Contrast:** `text_faint` was raised from `#767684` to `#8B8B99`: as text on glass
+  panels it measured 3.8-4.1:1. Every label is now measured as rendered (its most
+  common pixel against its strongest glyph pixel) on every page and status state:
+  all at least 4.5:1 (WCAG 1.4.3). Painted text is checked from the tokens with
+  translucent fills composited.
+- **Layouts and scaling:** a checker finds cut-off text, widgets outside their parent
+  and overlapping neighbours; it runs at 1920x1080, 1440x900, 1366x768, 1280x720 and
+  960x600, on every page, with and without a conversation, with the status panel
+  hidden or the drawer open, at 100, 125, 150 and 200 %.
+- **Native window:** minimise (the orb pauses), restore, maximise (every page still lays
+  out cleanly), back to normal, the minimum size, and a position saved on a missing
+  monitor, on Qt's real Windows platform in CI at all four scales. Snapping, several
+  real monitors and a real screen reader are in `docs/windows-manual-checklist.md`.
+- **Packaging:** the wheel built by `uv build` contains both fonts, every icon and their
+  licence files, and an unpacked wheel loads them (`tests/integration/test_packaging.py`).
+- **Known limit:** NOVA's minimum window size is 960 x 600 (logical pixels). Some
+  screen-and-scale combinations have a shorter work area (1366 x 768 at 125 %, 1920 x
+  1080 at 175 % or 200 %); there the bottom of a maximised window sits behind the
+  taskbar. The layout itself works down to 480 px high, so the minimum height can be
+  lowered if wanted (a decision for review).
 
 ### Scope guards (M4)
 

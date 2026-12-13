@@ -2,10 +2,11 @@
 
 A modular, privacy-first personal AI desktop assistant for Windows.
 
-> **Status:** Phase 01 - Foundation, milestone **M3 (kernel)**.
+> **Status:** Phase 01 - Foundation, milestone **M4 (desktop shell)**.
 > Configuration, secure logging, secret storage, the local database, connectivity
-> monitoring and the kernel (modules, events, supervised tasks, bounded shutdown) work.
-> The desktop UI, AI providers and the first feature modules come in later milestones.
+> monitoring, the kernel (modules, events, supervised tasks, bounded shutdown) and the
+> desktop window (`nova --gui`) work. NOVA does not answer yet: AI providers arrive in
+> M5 and M6; voice, memory, vision and PC control come later.
 
 ## Principles
 
@@ -64,6 +65,26 @@ A choice made there is saved in NOVA's database and takes precedence over `[ui]`
 `config.toml`; "Reset to config" removes it. The page also shows the configuration NOVA
 started with (read-only, without hosts, module options or secrets) and marks what
 arrives in later milestones.
+
+### Keyboard and accessibility
+
+| Keys | Does |
+|---|---|
+| Ctrl+1 / 2 / 3 / 4 | Chat (message field) / Memory / Skills / Settings |
+| Tab, Shift+Tab | Next / previous item, in reading order; a crimson ring shows keyboard focus |
+| Up, Down, Home, End (sidebar) | Move between pages |
+| Enter / Shift+Enter | Send the message / new line |
+| Up, Down, Ctrl+C, Menu key (conversation) | Move between messages, copy one, open "Copy message" |
+| Left, Right / Space (Settings) | Change Reduce motion / toggle the tray icon or reset |
+| Esc | Close the status drawer (narrow windows) |
+
+Every control has a name for screen readers (Narrator, NVDA), and NOVA announces
+what appears on its own: the notice after the first chat message, hints, Settings
+results and a change in NOVA's health. Text meets WCAG AA contrast (4.5:1) on every
+page, measured as rendered. The window works from 960 x 600 up and at 100-200 %
+display scale. What only a person can check on real Windows (snapping, several
+monitors, a real screen reader) is in
+[docs/windows-manual-checklist.md](docs/windows-manual-checklist.md).
 
 `nova --diagnose` exits with code 0 when every service is OK and 1 when any service runs
 in degraded mode. Code 2 means NOVA could not use its data folder.
@@ -154,11 +175,23 @@ src/nova/
     providers/      one adapter per provider
   modules/          features (chat; later voice, memory, vision, PC control)
     builtin.py        the explicit list of built-in modules (no plugins)
-  ui/               PySide6 desktop UI
-tests/              unit, integration, ui, contract, fixtures
+  runtime/          Qt-free bridge between core and window:
+    kernel_thread.py  runs the kernel on its own thread and asyncio loop
+    ui_backend.py     status snapshots, UI preferences, read-only configuration
+  ui/               PySide6 desktop UI (imports only nova.ui; see ADR-0006)
+    contracts.py      what the window may know: Backend protocol, frozen snapshots
+    application.py    the window session; tray.py: tray icon
+    main_window.py    pages, responsive layout, keyboard focus, saved geometry
+    viewmodels/       UI logic without Qt (chat, orb, layout, status panel, settings)
+    widgets/          orb, sidebar, chat, status panel, settings, controls
+    theme.py          colour tokens (WCAG AA) and stylesheet; resources.py: fonts, icons
+    platform/         Windows-only touches (dark title bar, animation setting)
+    assets/           bundled fonts and icons with their licences
+tests/              unit, integration, runtime, ui (no Qt), gui (Qt), contract, fixtures
 config/             config.example.toml: every setting, documented (never secrets)
 docs/adr/           architecture decision records
 docs/modules.md     how to write a module
+docs/windows-manual-checklist.md   what a person checks on real Windows before a merge
 ```
 
 ## Dependencies and licenses
@@ -170,19 +203,20 @@ All free and open source. Licenses are taken from each installed package's metad
 | Package | Purpose | License |
 |---|---|---|
 | PySide6-Essentials (+ shiboken6) | Desktop UI toolkit (Qt 6) | LGPL-3.0 (or GPL-2.0/3.0) |
+| pydantic (+ pydantic-core, annotated-types, typing-inspection) | Typed, validated settings | MIT |
+| platformdirs | Windows data folder location | MIT |
+| keyring (+ jaraco.classes, jaraco.functools, jaraco.context, more-itertools) | Windows Credential Manager access | MIT |
+| pywin32-ctypes *(Windows only, via keyring)* | Credential Manager API bindings | BSD-3-Clause |
+| SecretStorage, jeepney, cryptography, cffi, pycparser *(Linux only, via keyring; never used by NOVA)* | Linux keyring support | BSD-3 / MIT / Apache-2.0 or BSD-3 / MIT-0 / BSD-3 |
 
-**Bundled UI assets** (in `src/nova/ui/assets`, details in its `NOTICES.md`)
+**Bundled UI assets** (in `src/nova/ui/assets`, details in its `NOTICES.md`; they ship
+in the wheel, which a test checks)
 
 | Asset | Purpose | License |
 |---|---|---|
 | Space Grotesk (Medium, Bold) | Wordmark and headings | SIL Open Font License 1.1 |
 | Lucide icons (a small subset) | Interface icons | ISC (icons derived from Feather: MIT) |
 | Segoe UI Variable / Segoe UI | Interface text: a Windows system font, not bundled | (Windows) |
-| pydantic (+ pydantic-core, annotated-types, typing-inspection) | Typed, validated settings | MIT |
-| platformdirs | Windows data folder location | MIT |
-| keyring (+ jaraco.classes, jaraco.functools, jaraco.context, more-itertools) | Windows Credential Manager access | MIT |
-| pywin32-ctypes *(Windows only, via keyring)* | Credential Manager API bindings | BSD-3-Clause |
-| SecretStorage, jeepney, cryptography, cffi, pycparser *(Linux only, via keyring; never used by NOVA)* | Linux keyring support | BSD-3 / MIT / Apache-2.0 or BSD-3 / MIT-0 / BSD-3 |
 
 **Development**
 

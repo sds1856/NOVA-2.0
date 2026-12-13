@@ -34,10 +34,11 @@ from nova.ui.contracts import (
     SaveResult,
     StatusSnapshot,
 )
-from nova.ui.theme import TOKENS
+from nova.ui.theme import TOKENS, scroll_focus_style
 from nova.ui.tray import Tray
 from nova.ui.viewmodels import settings as vm
 from nova.ui.viewmodels.status_panel import status_panel_model
+from nova.ui.widgets.announce import announce
 from nova.ui.widgets.controls import Badge, SegmentedControl, ToggleSwitch
 from nova.ui.widgets.glass import GlassPanel
 
@@ -143,8 +144,10 @@ class SettingsPage(QWidget):
         self.scroller.viewport().setAutoFillBackground(True)
         self.scroller.setStyleSheet(
             f"QScrollArea, QScrollArea > QWidget > QWidget#settingsBody "
-            f"{{ background: {TOKENS.background}; }}"
+            f"{{ background: {TOKENS.background}; }}" + scroll_focus_style()
         )
+        self.scroller.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # arrows, Page Up/Down scroll
+        self.scroller.setAccessibleName("Settings sections")
         self.scroller.verticalScrollBar().setSingleStep(24)
         body = QWidget()
         body.setObjectName("settingsBody")
@@ -293,6 +296,11 @@ class SettingsPage(QWidget):
 
     # ------------------------------------------------------------------ state
 
+    def focus_first(self, reason: Qt.FocusReason) -> None:
+        """Focus the selected reduce-motion choice (the first setting on the page)."""
+        self.motion.segments[self.motion.value].setFocus(reason)
+        self.scroller.ensureWidgetVisible(self.motion)
+
     @property
     def state(self) -> PreferenceState:
         return self._state
@@ -357,8 +365,10 @@ class SettingsPage(QWidget):
             logger.exception("A preference change failed unexpectedly")
             self.show_state(self._state)
             row.show_message(vm.UNEXPECTED_ERROR)
+            announce(self, vm.UNEXPECTED_ERROR, assertive=True)
             return
         self.show_state(result.state)  # on failure: the previous value, control put back
         row.show_message("" if result.ok else result.message)
+        announce(self, result.message, assertive=not result.ok)
         if result.state.preferences != before:
             self.preferences_changed.emit(result.state.preferences)

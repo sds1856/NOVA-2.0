@@ -1,0 +1,116 @@
+# Windows manual verification checklist (desktop shell, M4)
+
+Automated tests cover most of the desktop window (see "What is already automated" at
+the end). This checklist is for what only a person on a real Windows PC can judge:
+snapping, several monitors, a real screen reader, real display-scale changes and the
+notification area. Run it before merging M4 and again after any change to the window.
+
+**Record:** Windows edition and version (Settings > System > About), display(s) and
+scale, NOVA commit (`git log -1 --oneline`), date. Mark each line **Pass**, **Fail**
+(with a note) or **N/A**.
+
+Start NOVA with `uv run nova --gui` from the project folder. NOVA's log is
+`%LOCALAPPDATA%\NOVA\logs\nova.log`.
+
+## 1. Start, close and quit
+
+| # | Step | Expected |
+|---|---|---|
+| 1.1 | Start `uv run nova --gui`. | The window opens within a few seconds with a dark title bar (Windows 10 20H1+ / 11); the log says "Desktop window shown". |
+| 1.2 | Close the window with the title-bar **X**. | NOVA quits: the console says it stopped cleanly; exit code 0 (`echo $LASTEXITCODE`). Nothing stays in the notification area. |
+| 1.3 | Start again; press **Alt+F4**. | Same as 1.2. |
+| 1.4 | Start again; press **Ctrl+C** in the console. | The window closes; NOVA stops cleanly within the shutdown timeout. |
+| 1.5 | Start `uv run nova --diagnose` and `uv run nova --run` (Ctrl+C to stop). | Unchanged from M3: diagnostics all OK (exit 0); run mode stops cleanly. |
+
+## 2. Native window behaviour
+
+| # | Step | Expected |
+|---|---|---|
+| 2.1 | Minimise (title bar or **Win+Down** twice), then restore from the taskbar. | Restores at the same size and place; the orb continues smoothly. |
+| 2.2 | Maximise (double-click the title bar or **Win+Up**), then restore. | Fills the screen above the taskbar; restore returns to the previous size and position. |
+| 2.3 | Drag every edge and corner. | Resizes smoothly; it cannot be made smaller than 960 x 600; the layout changes at 1440 and 1100 wide (status panel docked, collapsible, then a drawer). |
+| 2.4 | Hover the maximise button (Windows 11). | The Snap Layouts flyout appears; picking a layout snaps NOVA into it. |
+| 2.5 | Drag the window to the left and right screen edges, and **Win+Left / Win+Right**. | Snaps to half the screen; content lays out without cut-off text. |
+| 2.6 | Quit at a custom size and place; start again. | Opens at the same size, place and maximised state. |
+| 2.7 | With two monitors: move NOVA to the second monitor, quit, start. | Opens on the second monitor. |
+| 2.8 | With two monitors of different scale (for example 100 % and 150 %): drag NOVA from one to the other. | Text and icons stay sharp and correctly sized on each; no blurry scaling. |
+| 2.9 | Quit NOVA on the second monitor, disconnect that monitor, start NOVA. | Opens fully on the remaining monitor (never off-screen). |
+
+## 3. Display scaling
+
+For each of **100 %, 125 %, 150 % and 200 %** (Settings > System > Display > Scale;
+sign-out is not needed):
+
+| # | Step | Expected |
+|---|---|---|
+| 3.1 | Change the scale while NOVA is open. | NOVA redraws at the new scale without restarting; text, icons and the orb are sharp. |
+| 3.2 | Look at Chat, Memory, Skills and Settings, and open the status panel or drawer. | No cut-off or overlapping text; nothing outside its panel; scrollbars only where content is longer than the window. |
+| 3.3 | On a small screen (for example 1366 x 768 at 125 %, or 1920 x 1080 at 175 % / 200 %), maximise NOVA. | **Known limit:** the work area can be shorter than NOVA's 600 px minimum height; then the bottom of the window (the message field) may sit behind the taskbar. Note what you see. |
+
+## 4. Keyboard only (unplug or ignore the mouse)
+
+| # | Step | Expected |
+|---|---|---|
+| 4.1 | At start, type a message and press **Enter**. | The message field has focus at start; Enter sends; **Shift+Enter** adds a new line. |
+| 4.2 | Press **Tab** repeatedly on each page, then **Shift+Tab**. | Focus moves in reading order and comes back round; every focused item shows a crimson focus ring; focus never disappears. |
+| 4.3 | **Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4**. | Opens Chat (focus in the message field), Memory, Skills (focus on the page) and Settings (focus on Reduce motion). |
+| 4.4 | Tab to the sidebar; use **Up/Down**, **Home/End**. | Moves between pages and opens each; only the current page is a Tab stop. |
+| 4.5 | In Settings: **Left/Right** on Reduce motion; **Space** on the tray switch and Reset. | Changes the choice; the result is saved (see 7). |
+| 4.6 | Tab into the conversation; **Up/Down**; **Ctrl+C**; then the **Menu key** or **Shift+F10**. | Moves between messages; Ctrl+C copies the focused message; the menu opens next to it with "Copy message". |
+| 4.7 | In a window narrower than 1100 px: Tab to "Show system status", press **Space**, then **Esc**. | The drawer opens with focus on its close button; Esc closes it and focus returns to the button. |
+
+## 5. Screen reader (Narrator: **Win+Ctrl+Enter**; NVDA if installed)
+
+| # | Step | Expected |
+|---|---|---|
+| 5.1 | Tab through every page. | Each item is read with a meaningful name (for example "Message, edit", "Reduce motion: System, button", "Memory" with its notice). Nothing is read as an unlabelled button. |
+| 5.2 | Send the first message of a conversation. | Narrator reads NOVA's notice that AI functionality arrives in M5 (once per conversation, not after every message). |
+| 5.3 | Click the microphone button. | Narrator reads "Voice input arrives in a later milestone." No microphone is used (Windows' microphone indicator never appears). |
+| 5.4 | Change Reduce motion in Settings. | Narrator says "Saved." |
+| 5.5 | Navigate the status panel with Narrator's scan mode. | Each row is read as name and value, with the reason for any problem. |
+| 5.6 | Move to the orb. | Read as "NOVA core" with a description of its current state. |
+
+## 6. Animation, reduced motion and the orb
+
+| # | Step | Expected |
+|---|---|---|
+| 6.1 | Windows: Settings > Accessibility > Visual effects > **Animation effects off**; NOVA's Reduce motion on **System**. Switch back to NOVA. | The orb stops animating (still, no flicker); the conversation jumps instead of gliding. |
+| 6.2 | Same Windows setting; NOVA's Reduce motion **Off**. | The orb animates again. |
+| 6.3 | Animation effects **on**; NOVA's Reduce motion **On**. | The orb is still. |
+| 6.4 | Watch the orb during start-up, while running, and during shutdown (Ctrl+C in the console). | Starting, Idle (calm crimson), and Shutting down states are distinct. Degraded (amber) and Error (red) appear only when a service really is degraded or failed, matching `uv run nova --diagnose`; never as decoration. |
+| 6.5 | Open Task Manager > Details > python.exe while NOVA sits idle on Chat for a minute, at 100 % and 200 %. | CPU near 0-2 %; no steady climb in memory. |
+
+## 7. Tray icon and Settings persistence
+
+| # | Step | Expected |
+|---|---|---|
+| 7.1 | Tray icon on (default): left-click NOVA's tray icon; click again. | Hides, then shows the window. |
+| 7.2 | Right-click the tray icon. | Menu: Hide NOVA (or Show NOVA) and Quit NOVA; Quit stops NOVA cleanly. |
+| 7.3 | Settings > Tray icon **off**. | The tray icon disappears at once; the Settings line says "No tray icon. Close the window to quit NOVA." |
+| 7.4 | Quit and start NOVA. | Reduce motion and the tray icon are as you left them ("Saved in NOVA"); `config.toml` is unchanged. |
+| 7.5 | Settings > **Reset to config**; restart. | Both back to the config values (or the defaults). |
+| 7.6 | The Configuration card. | Shows the settings in effect, read-only; no host names, module options, API keys or other secrets. |
+
+## 8. Privacy and network
+
+| # | Step | Expected |
+|---|---|---|
+| 8.1 | With the default configuration, watch Resource Monitor > Network > python.exe (or `Get-NetTCPConnection -OwningProcess <pid>`) for a minute. | No network connections. |
+| 8.2 | Read the status panel's Network and Privacy rows and Settings > Privacy and Connectivity. | "No network traffic"; AI providers and API keys, voice input and memory are marked "Later milestone". |
+
+## What is already automated (Windows CI on every push)
+
+- `nova --gui` opens a real window and stops cleanly; exit code 3 without Qt.
+- Minimise, restore and maximise on Qt's real Windows platform at 100, 125, 150 and
+  200 %; the orb pauses when minimised; the minimum size holds; a position saved on a
+  missing monitor comes back onto a screen (`tests/gui/test_native_window.py`).
+- No cut-off text, nothing outside its panel and no overlap at 1920x1080, 1440x900,
+  1366x768, 1280x720 and 960x600, at all four scales, on every page and layout state
+  (`tests/gui/test_layout_sizes.py`).
+- WCAG AA contrast of every label as rendered, in every state (`tests/gui/test_contrast.py`).
+- Tab order, roving sidebar focus, shortcuts, focus rings, accessible names and
+  screen-reader announcements (`tests/gui/test_accessibility.py`).
+- Idle CPU below 2 % at 100 % and 200 % (orb alone and whole window).
+- The wheel contains the fonts, every icon and their licences, and loads them
+  (`tests/integration/test_packaging.py`).
+- No network traffic by default (`tests/integration/test_no_network.py`).

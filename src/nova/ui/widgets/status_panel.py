@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from nova.ui import theme
 from nova.ui.contracts import StatusSnapshot
-from nova.ui.theme import TOKENS
+from nova.ui.theme import TOKENS, scroll_focus_style
 from nova.ui.viewmodels.status_panel import (
     StatusPanelModel,
     StatusRow,
@@ -228,8 +228,12 @@ class StatusPanel(GlassPanel):
         self.scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroller.setStyleSheet(
             "QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }"
+            + scroll_focus_style()
         )
         self.scroller.viewport().setAutoFillBackground(False)
+        # Tab reaches the rows (arrow keys and Page Up/Down then scroll); a click does not.
+        self.scroller.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.scroller.setAccessibleName("System status details")
         self.body = QWidget()
         self.body.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self._body_layout = QVBoxLayout(self.body)

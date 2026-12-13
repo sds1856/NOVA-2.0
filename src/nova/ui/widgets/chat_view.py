@@ -22,6 +22,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QModelIndex,
     QPersistentModelIndex,
+    QPoint,
     QPointF,
     QPropertyAnimation,
     QRectF,
@@ -382,16 +383,24 @@ class ChatView(QListView):
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802 - Qt API
         """Right-click on a message: "Copy message". The menu opens with ``popup`` (not
-        a nested ``exec`` loop), so nothing waits on it."""
-        index = self.indexAt(event.pos())
+        a nested ``exec`` loop), so nothing waits on it. From the keyboard (the Menu key
+        or Shift+F10) the menu opens for the focused message, next to it."""
+        keyboard = event.reason() is QContextMenuEvent.Reason.Keyboard
+        index = self.currentIndex() if keyboard else self.indexAt(event.pos())
         if not index.isValid():
             event.ignore()
             return
         self.setCurrentIndex(index)
+        where = event.globalPos()
+        if keyboard:
+            box = self.visualRect(index)
+            where = self.viewport().mapToGlobal(
+                box.topLeft() + QPoint(round(SIDE_MARGIN), box.height() // 2)
+            )
         menu = QMenu(self)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.setAccessibleName("Message actions")
         menu.addAction(self.COPY_TEXT, self.copy_current)
         self.context_menu = menu
-        menu.popup(event.globalPos())
+        menu.popup(where)
         event.accept()
