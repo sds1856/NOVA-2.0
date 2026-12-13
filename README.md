@@ -81,8 +81,8 @@ arrives in later milestones.
 Every control has a name for screen readers (Narrator, NVDA), and NOVA announces
 what appears on its own: the notice after the first chat message, hints, Settings
 results and a change in NOVA's health. Text meets WCAG AA contrast (4.5:1) on every
-page, measured as rendered. The window works from 960 x 600 up and at 100-200 %
-display scale. What only a person can check on real Windows (snapping, several
+page, measured as rendered. The window works from 960 x 600 up (and maximised into
+smaller work areas down to 640 x 480) at 100-200 % display scale. What only a person can check on real Windows (snapping, several
 monitors, a real screen reader) is in
 [docs/windows-manual-checklist.md](docs/windows-manual-checklist.md).
 

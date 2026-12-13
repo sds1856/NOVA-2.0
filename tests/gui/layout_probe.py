@@ -20,6 +20,11 @@ from tests.gui.conftest import OFFSCREEN_ARGV
 # The five window sizes M4.9 verifies (logical pixels: what Windows calls the size at
 # the current scale).
 SIZES = ((1920, 1080), (1440, 900), (1366, 768), (1280, 720), (960, 600))
+# Work areas smaller than NOVA's 960 x 600 minimum. Windows ignores a window's minimum
+# size when it maximises it, so a maximised NOVA gets exactly the work area:
+# 1366 x 768 at 125 %, 1920 x 1080 at 200 % (both minus the taskbar), and the
+# smallest work area NOVA supports.
+SMALL_WORK_AREAS = ((1093, 566), (960, 492), (640, 480))
 PAGES = ("chat", "memory", "skills", "settings")
 SLACK = 1  # pixels of rounding allowed
 
@@ -135,6 +140,15 @@ def check_all(app: QApplication) -> tuple[int, list[str]]:
                     found += problems(window, f"{width}x{height} {key} {shown}")
                     checked += 1
                 window.toggle_status()
+    # Maximised into a small work area (the minimum size does not apply then).
+    window.setMinimumSize(1, 1)
+    for width, height in SMALL_WORK_AREAS:
+        window.resize(width, height)
+        QApplication.processEvents()
+        for key in PAGES:
+            window.show_page(key)
+            found += problems(window, f"work area {width}x{height} {key}")
+            checked += 1
     window.close()
     return checked, found
 

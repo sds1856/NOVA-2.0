@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QLabel
 from nova.ui import platform, resources, theme
 from nova.ui.main_window import MainWindow
 from tests.gui.fakes import FakeBackend
-from tests.gui.layout_probe import PAGES, SIZES, problems
+from tests.gui.layout_probe import PAGES, SIZES, SMALL_WORK_AREAS, problems
 from tests.ui.test_status_panel_model import running
 
 REPO = Path(__file__).resolve().parents[2]
@@ -43,7 +43,9 @@ def test_every_size_page_and_state_lays_out_cleanly(scale: str) -> None:
     assert report["scale"] == scale
     # 2 passes (empty, conversation) x 5 sizes x 4 pages + the status toggled where
     # the layout has a status button (1366, 1280: hidden panel; 960: open drawer).
-    assert report["checked"] == 2 * len(SIZES) * len(PAGES) + 2 * 3 * len(PAGES)
+    assert report["checked"] == (
+        2 * len(SIZES) * len(PAGES) + 2 * 3 * len(PAGES) + len(SMALL_WORK_AREAS) * len(PAGES)
+    )
     assert report["problems"] == []
 
 

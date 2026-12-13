@@ -67,6 +67,8 @@ def audit(window: MainWindow) -> list[tuple[float, str, str, str]]:
     for label in window.findChildren(QLabel):
         if not label.isVisibleTo(window) or not label.isEnabled() or not label.text().strip():
             continue
+        if label.visibleRegion().boundingRect() != label.rect():
+            continue  # partly scrolled out of view: measured where it is fully shown
         top_left = label.mapTo(window, label.rect().topLeft())
         area = QRect(
             round(top_left.x() * ratio),

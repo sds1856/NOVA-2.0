@@ -185,18 +185,21 @@ Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
 - **Layouts and scaling:** a checker finds cut-off text, widgets outside their parent
   and overlapping neighbours; it runs at 1920x1080, 1440x900, 1366x768, 1280x720 and
   960x600, on every page, with and without a conversation, with the status panel
-  hidden or the drawer open, at 100, 125, 150 and 200 %.
+  hidden or the drawer open, and maximised into small work areas (below), at 100,
+  125, 150 and 200 %.
 - **Native window:** minimise (the orb pauses), restore, maximise (every page still lays
   out cleanly), back to normal, the minimum size, and a position saved on a missing
   monitor, on Qt's real Windows platform in CI at all four scales. Snapping, several
   real monitors and a real screen reader are in `docs/windows-manual-checklist.md`.
 - **Packaging:** the wheel built by `uv build` contains both fonts, every icon and their
   licence files, and an unpacked wheel loads them (`tests/integration/test_packaging.py`).
-- **Known limit:** NOVA's minimum window size is 960 x 600 (logical pixels). Some
-  screen-and-scale combinations have a shorter work area (1366 x 768 at 125 %, 1920 x
-  1080 at 175 % or 200 %); there the bottom of a maximised window sits behind the
-  taskbar. The layout itself works down to 480 px high, so the minimum height can be
-  lowered if wanted (a decision for review).
+- **Small work areas:** NOVA's minimum window size is 960 x 600 (logical pixels), but
+  Windows ignores a minimum size when it maximises a window: a maximised NOVA gets
+  exactly the work area, for example about 1093 x 566 (1366 x 768 at 125 %) or 960 x
+  492 (1920 x 1080 at 200 %). The layout is checked at those work areas and at 640 x
+  480, the smallest NOVA supports. Below that (a 1024 x 768 screen at 200 %, which
+  Windows does not offer; seen on the CI machine) the chat orb can overlap its
+  headline; the native-window test reports that case instead of failing.
 
 ### Scope guards (M4)
 

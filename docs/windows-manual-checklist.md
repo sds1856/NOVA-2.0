@@ -45,7 +45,7 @@ sign-out is not needed):
 |---|---|---|
 | 3.1 | Change the scale while NOVA is open. | NOVA redraws at the new scale without restarting; text, icons and the orb are sharp. |
 | 3.2 | Look at Chat, Memory, Skills and Settings, and open the status panel or drawer. | No cut-off or overlapping text; nothing outside its panel; scrollbars only where content is longer than the window. |
-| 3.3 | On a small screen (for example 1366 x 768 at 125 %, or 1920 x 1080 at 175 % / 200 %), maximise NOVA. | **Known limit:** the work area can be shorter than NOVA's 600 px minimum height; then the bottom of the window (the message field) may sit behind the taskbar. Note what you see. |
+| 3.3 | On a small screen (for example 1366 x 768 at 125 %, or 1920 x 1080 at 175 % / 200 %), maximise NOVA. | Windows fits the window to the work area (smaller than 960 x 600 is expected here); every page still lays out without overlap or cut-off text. Note the screen, scale and anything that looks wrong. |
 
 ## 4. Keyboard only (unplug or ignore the mouse)
 
@@ -105,7 +105,8 @@ sign-out is not needed):
   200 %; the orb pauses when minimised; the minimum size holds; a position saved on a
   missing monitor comes back onto a screen (`tests/gui/test_native_window.py`).
 - No cut-off text, nothing outside its panel and no overlap at 1920x1080, 1440x900,
-  1366x768, 1280x720 and 960x600, at all four scales, on every page and layout state
+  1366x768, 1280x720 and 960x600, and maximised into 1093x566, 960x492 and 640x480
+  work areas, at all four scales, on every page and layout state
   (`tests/gui/test_layout_sizes.py`).
 - WCAG AA contrast of every label as rendered, in every state (`tests/gui/test_contrast.py`).
 - Tab order, roving sidebar focus, shortcuts, focus rings, accessible names and

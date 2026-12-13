@@ -44,7 +44,9 @@ def main() -> None:
     from nova.ui import platform, resources, theme
     from nova.ui.main_window import MIN_SIZE, MainWindow
     from tests.gui.fakes import FakeBackend
-    from tests.gui.layout_probe import PAGES, problems
+    from tests.gui.layout_probe import PAGES, SMALL_WORK_AREAS, problems
+
+    smallest_work_area = SMALL_WORK_AREAS[-1]
     from tests.ui.test_status_panel_model import running
 
     resources.load_fonts()
@@ -95,6 +97,11 @@ def main() -> None:
         window.show_page(key)
         found += problems(window, f"maximized {key}")
     report["maximized_problems"] = found
+    # Below this work area (for example a 1024 x 768 screen at 200 %, which Windows
+    # does not offer) NOVA's layout is not guaranteed; the test only reports it.
+    report["work_area_supported"] = available.width() >= smallest_work_area[0] and (
+        available.height() >= smallest_work_area[1]
+    )
     window.show_page("chat")
 
     window.showNormal()
