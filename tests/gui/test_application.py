@@ -12,8 +12,9 @@ from PySide6.QtCore import QTimer, qWarning
 from PySide6.QtWidgets import QApplication
 
 from nova.ui import application
-from nova.ui.contracts import Phase, StatusSnapshot, UiUnavailableError
+from nova.ui.contracts import Phase, StatusSnapshot, UiPreferences, UiUnavailableError
 from nova.ui.main_window import MIN_SIZE, WINDOW_TITLE, MainWindow
+from nova.ui.tray import Tray
 from tests.gui.fakes import FakeBackend
 from tests.ui.snapshots import snapshot
 
@@ -74,14 +75,17 @@ def test_window_shows_live_status_and_closes_when_nova_stops(qapp: QApplication)
         facts["min"] = window.minimumSize()
         facts["visible"] = window.isVisible()
         facts["icon"] = not window.windowIcon().isNull()
-        facts["first"] = window.headline.text()
+        facts["first"] = window.chat_page.headline.text()
         facts["listeners"] = backend.listener_count
         original = window.apply_status
 
         def record(snap: StatusSnapshot | None) -> None:
             original(snap)
             seen.append(
-                (window.headline.text(), threading.current_thread() is threading.main_thread())
+                (
+                    window.chat_page.headline.text(),
+                    threading.current_thread() is threading.main_thread(),
+                )
             )
 
         window.apply_status = record  # type: ignore[method-assign]
@@ -125,7 +129,7 @@ def test_closing_the_window_ends_the_session(qapp: QApplication) -> None:
 def test_start_up_failure_is_ui_unavailable_and_restores_the_qt_log_handler(
     qapp: QApplication, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def broken() -> MainWindow:
+    def broken(backend: object) -> MainWindow:
         raise RuntimeError("widget construction failed")
 
     monkeypatch.setattr(application, "MainWindow", broken)
@@ -150,3 +154,41 @@ def test_the_wake_timer_keeps_python_signal_handlers_running(qapp: QApplication)
 
     run_window(qapp, backend, steps)
     assert (application.WAKE_INTERVAL_MS, True) in timers
+
+
+class _RecordingTray(Tray):
+    made: list[Tray] = []  # noqa: RUF012 - test recorder
+
+    def __init__(self, window: MainWindow, quit_app: Callable[[], None]) -> None:
+        super().__init__(window, quit_app)
+        _RecordingTray.made.append(self)
+
+    @staticmethod
+    def available() -> bool:
+        return True
+
+
+def test_tray_quit_ends_the_session_even_with_the_window_hidden(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(application, "Tray", _RecordingTray)
+    _RecordingTray.made.clear()
+    backend = FakeBackend(snapshot(phase=Phase.RUNNING))
+
+    def steps(window: MainWindow) -> None:
+        tray = _RecordingTray.made[0]
+        tray.toggle_window()  # Hide NOVA
+        assert not window.isVisible()
+        QTimer.singleShot(0, tray.quit_action.trigger)
+
+    assert run_window(qapp, backend, steps) == 0
+    assert backend.window_state is not None  # geometry saved on the way out
+
+
+def test_no_tray_icon_when_turned_off(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(application, "Tray", _RecordingTray)
+    _RecordingTray.made.clear()
+    backend = FakeBackend(snapshot(phase=Phase.RUNNING))
+    backend.prefs = UiPreferences(tray_icon=False)
+    run_window(qapp, backend, lambda w: QTimer.singleShot(0, w.close))
+    assert _RecordingTray.made == []

@@ -12,7 +12,6 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -40,7 +39,7 @@ def wait_for_log(nova: NovaProcess, text: str) -> str:
 
 
 def test_nova_gui_opens_a_window_and_stops_cleanly_on_a_stop_signal(
-    tmp_path: Path, record_property: Callable[[str, object], None]
+    tmp_path: Path,
 ) -> None:
     nova = NovaProcess(
         ["-m", "nova", "--gui"],
@@ -50,7 +49,7 @@ def test_nova_gui_opens_a_window_and_stops_cleanly_on_a_stop_signal(
     )
     log = wait_for_log(nova, WINDOW_SHOWN_MESSAGE)
     shown = next(line for line in log.splitlines() if WINDOW_SHOWN_MESSAGE in line)
-    record_property("window", shown)
+    print(f"window: {shown}")  # shown by -rA in the CI log
     time.sleep(0.5)
 
     code, elapsed = nova.wait_exit(nova.interrupt())

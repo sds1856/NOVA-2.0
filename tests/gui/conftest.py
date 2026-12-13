@@ -24,11 +24,14 @@ if TYPE_CHECKING:
     from PySide6.QtWidgets import QApplication
 
 REQUIRE_GUI = os.environ.get("NOVA_REQUIRE_GUI") == "1"
-OFFSCREEN_ARGV = ["nova-tests", "-platform", "offscreen"]
+# A 1920x1080 test screen at 100 % (Qt's offscreen default, 800x600, is smaller than
+# NOVA's minimum window size). The screen file lives next to this conftest.
+SCREEN_CONFIG = Path(__file__).resolve().parent / "offscreen_screen.json"
+OFFSCREEN_ARGV = ["nova-tests", "-platform", f"offscreen:configfile={SCREEN_CONFIG.as_posix()}"]
 _PROBE = (
     "from PySide6.QtWidgets import QApplication\n"
     f"app = QApplication({OFFSCREEN_ARGV!r})\n"
-    "print(app.platformName())\n"
+    "print(app.platformName(), app.primaryScreen().size().width())\n"
 )
 
 
@@ -44,7 +47,7 @@ def _probe_qt() -> str | None:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"Qt probe could not run: {exc}"
-    if result.returncode != 0 or "offscreen" not in result.stdout:
+    if result.returncode != 0 or "offscreen 1920" not in result.stdout:
         lines = (result.stderr or result.stdout).strip().splitlines()
         return f"Qt is not usable here (exit {result.returncode}): {lines[-1] if lines else ''}"
     return None

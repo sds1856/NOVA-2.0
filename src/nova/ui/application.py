@@ -26,6 +26,7 @@ from nova.ui.contracts import Backend, Phase, StatusSnapshot, UiUnavailableError
 from nova.ui.main_window import MainWindow
 from nova.ui.qt_log import install_qt_message_handler
 from nova.ui.status_bridge import StatusBridge
+from nova.ui.tray import Tray
 
 logger = logging.getLogger("nova.ui")
 
@@ -67,11 +68,16 @@ class _Shell:
         self.app.setQuitOnLastWindowClosed(True)  # closing the window quits NOVA
         fonts = resources.load_fonts()
         theme.apply_theme(self.app)
-        self.window = MainWindow()
+        self.window = MainWindow(backend)
         self.window.apply_status(backend.latest_status())
+        self.tray: Tray | None = None
+        if backend.preferences().tray_icon and Tray.available():
+            self.tray = Tray(self.window, self.quit)
+            self.tray.show()
         self.bridge = StatusBridge(backend)
         self.bridge.status.connect(self._on_status)
         self._closing = False
+        self.window.closed.connect(self._on_window_closed)
 
         self.wake = QTimer(self.app)
         self.wake.setInterval(WAKE_INTERVAL_MS)
@@ -80,11 +86,13 @@ class _Shell:
         dark_frame = platform.style_native_frame(int(self.window.winId()))
         self.window.show()
         logger.info(
-            "%s (platform %s, scale %.2f, dark title bar %s, fonts %s)",
+            "%s (platform %s, scale %.2f, dark title bar %s, tray icon %s, layout %s, fonts %s)",
             WINDOW_SHOWN_MESSAGE,
             QGuiApplication.platformName(),
             self.window.devicePixelRatioF(),
             "on" if dark_frame else "off",
+            "on" if self.tray is not None else "off",
+            self.window.layout_spec.mode,
             ", ".join(fonts.families) or "system only",
         )
         self.wake.start()
@@ -99,13 +107,27 @@ class _Shell:
     def _on_status(self, snapshot: StatusSnapshot) -> None:
         self.window.apply_status(snapshot)
         if snapshot.phase in CLOSING_PHASES and not self._closing:
-            self._closing = True
             logger.info("Closing the window: NOVA is shutting down")
-            self.window.close()
+            self.quit()
+
+    def _on_window_closed(self) -> None:
+        self._closing = True  # the user closed it: Qt ends the event loop
+
+    def quit(self) -> None:
+        """Close the window and end the event loop: NOVA then stops (run_gui). Used for
+        a stop from elsewhere and for the tray's Quit; the event loop is ended
+        explicitly too, because closing a window hidden from the tray does not."""
+        if self._closing:
+            return
+        self._closing = True
+        self.window.close()
+        self.app.quit()
 
     def close(self) -> None:
         self.bridge.close()
         self.wake.stop()
+        if self.tray is not None:
+            self.tray.hide()
         self.window.hide()
         self.window.deleteLater()
 
