@@ -51,6 +51,10 @@ jobs:
         run: >-
           uv run pytest tests/gui/test_orb.py -k "cpu or paint_cost or safe_bool" -v -rA -p no:cacheprovider
           --basetemp="${{ runner.temp }}\pytest-orb"
+      - name: Desktop UI - whole Chat window idle CPU below 2 % (numbers in the log)
+        run: >-
+          uv run pytest tests/gui/test_chat_cpu.py -v -rA -p no:cacheprovider
+          --basetemp="${{ runner.temp }}\pytest-chat-cpu"
       - name: Launcher - nova
         run: uv run nova
         env:

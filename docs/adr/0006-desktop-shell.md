@@ -75,6 +75,30 @@ Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
   and the rings are cached paths that are only rotated. Measured in tests on the Qt
   offscreen platform at 100 % and 200 % scale, in its own process.
 
+### The chat (M4.6)
+
+- `nova.ui.viewmodels.chat.ChatViewModel` (no Qt, injected clock) holds the
+  conversation in memory. A sent message is followed by the fixed local notice "NOVA is
+  not connected to an AI yet. AI functionality arrives in M5." There is no sender other
+  than the user and that notice, and nothing that could produce a reply (no timer, task
+  or thread). Empty messages are ignored; a message over 4,000 characters stays in the
+  field and the limit is explained. At most 400 messages are kept (oldest dropped).
+- The chat code may not import `nova.ui.contracts`, `logging`, `sqlite3` or network
+  modules (architecture test): a message cannot reach the backend, kernel, database,
+  log or network. Message text is kept out of `repr()`. Closing the window clears the
+  conversation.
+- The conversation is a `QListView` with a custom delegate: only visible messages are
+  painted, text is laid out once per width as plain text (no rich text, links or
+  images), and long words wrap anywhere. Arrow keys move between messages, Ctrl+C
+  copies one, and screen readers read "You, 14:02: ...".
+- The input bar: Enter sends, Shift+Enter adds a line, Tab moves on; the field grows to
+  six lines. The microphone button only shows "Voice input arrives in a later
+  milestone." (also announced to screen readers).
+- Repaints: the conversation viewport and the text field are opaque, so neither the
+  orb's frames nor the blinking cursor repaint the rest of the window (tested). Idle CPU
+  of the whole window is measured at 100 % and 200 % scale, with and without a
+  conversation.
+
 ### Scope guards (M4)
 
 - Chat is UI only and not saved; after each message a local system notice says that AI

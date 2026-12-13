@@ -121,7 +121,7 @@ class MainWindow(QMainWindow):
         self.status_panel.close_button.clicked.connect(self.close_drawer)
         for page in PAGES:
             shortcut = QShortcut(QKeySequence(page.shortcut), self)
-            shortcut.activated.connect(lambda key=page.key: self.show_page(key))
+            shortcut.activated.connect(lambda key=page.key: self._open_by_shortcut(key))
         escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         escape.activated.connect(self.close_drawer)
 
@@ -133,6 +133,7 @@ class MainWindow(QMainWindow):
         self.apply_layout(layout_for_width(self.width()))
         self.apply_status(None)
         self.refresh_motion()
+        self.chat_page.focus_input()  # type straight away
 
     # ------------------------------------------------------------------ pages, status
 
@@ -145,6 +146,11 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.pages[key])
         self.sidebar.select(key)
         self.header.title.setText(next(p.title for p in PAGES if p.key == key))
+
+    def _open_by_shortcut(self, key: str) -> None:
+        self.show_page(key)
+        if key == "chat":
+            self.chat_page.focus_input(Qt.FocusReason.ShortcutFocusReason)
 
     def apply_status(self, snapshot: StatusSnapshot | None) -> None:
         self.chat_page.apply_status(snapshot)
@@ -163,7 +169,7 @@ class MainWindow(QMainWindow):
     def refresh_motion(self) -> None:
         """Apply NOVA's reduce_motion setting and Windows' animation setting (checked
         again whenever the window is activated, so a change in Windows is picked up)."""
-        self.chat_page.orb.set_reduced_motion(self.reduced_motion)
+        self.chat_page.set_reduced_motion(self.reduced_motion)
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
         super().changeEvent(event)
@@ -289,6 +295,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API
         self.save_geometry()
+        self.chat_page.chat.clear()  # the conversation is never kept
         event.accept()  # closing quits NOVA; it never hides to the tray
         self.closed.emit()
         super().closeEvent(event)

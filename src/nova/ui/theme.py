@@ -92,6 +92,8 @@ QMainWindow, QWidget#novaRoot {{ background: {t.background}; }}
 QWidget {{ color: {t.text}; }}
 QLabel[role="muted"] {{ color: {t.text_muted}; }}
 QLabel[role="faint"] {{ color: {t.text_faint}; }}
+QLabel[role="notice"] {{ color: {t.accent_bright}; }}
+QPlainTextEdit {{ selection-background-color: {t.accent}; selection-color: #FFFFFF; }}
 QToolTip {{
     background: {t.surface_raised}; color: {t.text};
     border: 1px solid {t.glass_border}; padding: 4px 6px;
