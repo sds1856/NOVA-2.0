@@ -16,3 +16,10 @@ def style_native_frame(window_id: int) -> bool:
     if sys.platform != "win32":
         return False
     return windows.use_dark_title_bar(window_id)
+
+
+def system_prefers_reduced_motion() -> bool:
+    """True when Windows animations are turned off. False elsewhere or if unknown."""
+    if sys.platform != "win32":
+        return False
+    return windows.client_area_animation_enabled() is False

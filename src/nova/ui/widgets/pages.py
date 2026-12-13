@@ -11,6 +11,7 @@ from nova.ui.contracts import StatusSnapshot
 from nova.ui.theme import TOKENS
 from nova.ui.viewmodels.core_state import core_headline
 from nova.ui.widgets.glass import GlassPanel
+from nova.ui.widgets.orb import OrbWidget
 
 MEMORY_NOTICE = (
     "Memory arrives in a later milestone. NOVA does not store memories yet: "
@@ -52,30 +53,31 @@ class PlaceholderPage(QWidget):
 
 
 class ChatPage(QWidget):
-    """M4.4: NOVA's mark and real core status. The orb (M4.5) and the conversation and
-    input bar (M4.6) are added here."""
+    """The NOVA orb and the real core status. The conversation and input bar (M4.6) are
+    added below the orb."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName("Chat")
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setSpacing(8)
-        self.wordmark = QLabel("NOVA", self)
-        self.wordmark.setFont(theme.display_font(32, bold=True))
-        self.wordmark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.setSpacing(6)
+        self.orb = OrbWidget(self)
+        self.orb.setMaximumSize(QSize(340, 340))
         self.headline = QLabel(self)
-        self.headline.setFont(theme.display_font(14))
+        self.headline.setFont(theme.display_font(15))
         self.headline.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.headline.setAccessibleName("Core status")
         self.detail = QLabel(self)
         self.detail.setProperty("role", "muted")
         self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        for widget in (self.wordmark, self.headline, self.detail):
-            layout.addWidget(widget)
+        layout.addWidget(self.orb, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.headline)
+        layout.addWidget(self.detail)
         self.apply_status(None)
 
     def apply_status(self, snapshot: StatusSnapshot | None) -> None:
         headline = core_headline(snapshot)
         self.headline.setText(headline.title)
         self.detail.setText(headline.detail)
+        self.orb.set_core_state(headline.state)

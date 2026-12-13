@@ -58,6 +58,23 @@ Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
 - The orb's states come only from real backend state (starting, idle, degraded, error,
   shutting down). There is no "thinking" or "speaking" state.
 
+### The orb (M4.5)
+
+- `nova.ui.viewmodels.orb.OrbStateMachine` (no Qt) turns the real core state into what is
+  painted: colours, glow, ring angles, breathing and shimmer. Time comes from an
+  injected clock, so every frame is reproducible in tests. State changes cross-fade over
+  0.6 s; angles are integrated, so the rings never jump.
+- Reduced motion: NOVA's `[ui] reduce_motion` ("on" / "off") wins; "system" follows
+  Windows' "Show animations in Windows" setting (`SPI_GETCLIENTAREAANIMATION`, read
+  again whenever the window is activated). Reduced motion is one fixed pose with
+  instant state changes and no timer; colour, glow and text still show the state.
+- The frame timer runs only while the orb is visible: it stops when the window is
+  minimised or hidden in the tray, or another page is shown, and resumes without a jump.
+- Idle CPU target below 2 %: idle runs at 10 fps (booting at 30 fps); everything that
+  does not move (background, halo, glow, core) is pre-rendered once per size and colour,
+  and the rings are cached paths that are only rotated. Measured in tests on the Qt
+  offscreen platform at 100 % and 200 % scale, in its own process.
+
 ### Scope guards (M4)
 
 - Chat is UI only and not saved; after each message a local system notice says that AI

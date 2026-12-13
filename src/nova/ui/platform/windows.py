@@ -1,4 +1,4 @@
-"""Windows-only: dark title bar for the native frame, through the DWM API (ctypes).
+"""Windows-only: dark title bar (DWM) and the "Show animations" setting (ctypes).
 
 ``DwmSetWindowAttribute`` with ``DWMWA_USE_IMMERSIVE_DARK_MODE`` asks Windows to draw the
 title bar, the minimise, maximise and close buttons and the frame in dark colours; on
@@ -60,3 +60,26 @@ def use_dark_title_bar(hwnd: int) -> bool:
         _set_attribute(hwnd, DWMWA_CAPTION_COLOR, colorref(CAPTION_COLOR_RGB))
         _set_attribute(hwnd, DWMWA_BORDER_COLOR, colorref(BORDER_COLOR_RGB))
     return applied
+
+
+SPI_GETCLIENTAREAANIMATION = 0x1042
+
+
+def client_area_animation_enabled() -> bool | None:
+    """Windows' "Show animations in Windows" (Settings > Accessibility > Visual
+    effects). None if it cannot be read (not Windows, or the call failed)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        user32 = ctypes.WinDLL("user32")
+        enabled = ctypes.c_int(1)
+        ok = user32.SystemParametersInfoW(
+            ctypes.c_uint(SPI_GETCLIENTAREAANIMATION),
+            ctypes.c_uint(0),
+            ctypes.byref(enabled),
+            ctypes.c_uint(0),
+        )
+    except (OSError, AttributeError, ValueError, TypeError) as exc:
+        logger.debug("SystemParametersInfoW unavailable: %s", exc)
+        return None
+    return bool(enabled.value) if ok else None

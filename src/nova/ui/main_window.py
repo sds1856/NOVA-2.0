@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QByteArray, QSize, Qt, Signal
+from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QCloseEvent, QColor, QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from nova.ui import resources
+from nova.ui import platform, resources
 from nova.ui.contracts import Backend, StatusSnapshot
 from nova.ui.theme import TOKENS
 from nova.ui.viewmodels.layout import (
@@ -36,6 +36,7 @@ from nova.ui.viewmodels.layout import (
     StatusPlacement,
     layout_for_width,
 )
+from nova.ui.viewmodels.orb import resolve_reduced_motion
 from nova.ui.widgets.header import Header
 from nova.ui.widgets.pages import (
     MEMORY_NOTICE,
@@ -131,6 +132,7 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
         self.apply_layout(layout_for_width(self.width()))
         self.apply_status(None)
+        self.refresh_motion()
 
     # ------------------------------------------------------------------ pages, status
 
@@ -149,6 +151,24 @@ class MainWindow(QMainWindow):
         self.status_panel.apply_status(snapshot)
         if snapshot is not None:
             self.sidebar.set_version(f"{snapshot.app_name} · {snapshot.version}")
+
+    # ------------------------------------------------------------------ motion
+
+    @property
+    def reduced_motion(self) -> bool:
+        return resolve_reduced_motion(
+            self._backend.preferences().reduce_motion, platform.system_prefers_reduced_motion()
+        )
+
+    def refresh_motion(self) -> None:
+        """Apply NOVA's reduce_motion setting and Windows' animation setting (checked
+        again whenever the window is activated, so a change in Windows is picked up)."""
+        self.chat_page.orb.set_reduced_motion(self.reduced_motion)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API
+        super().changeEvent(event)
+        if event.type() is QEvent.Type.ActivationChange and self.isActiveWindow():
+            self.refresh_motion()
 
     # ------------------------------------------------------------------ layout
 
