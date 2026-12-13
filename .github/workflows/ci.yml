@@ -30,7 +30,7 @@ jobs:
       # logs) under runner.temp, so a failure can be diagnosed from the uploaded logs.
       - name: Tests with coverage
         run: >-
-          uv run pytest --cov --cov-report=term-missing
+          uv run pytest -m "not cpu" --cov --cov-report=term-missing
           --basetemp="${{ runner.temp }}\pytest-main"
           --junitxml="${{ runner.temp }}\reports\pytest-main.xml" -o junit_logging=all
       - name: Coverage gate (core >= 85%)

@@ -83,6 +83,7 @@ filterwarnings = [
 markers = [
     "live: calls a real external service; never run in CI (opt-in, from M6).",
     "windows: needs real Windows services (e.g. Credential Manager); skipped elsewhere.",
+    "cpu: measures CPU use in a separate process (slow); CI runs these in their own steps.",
 ]
 
 # ---------------------------------------------------------------- Coverage

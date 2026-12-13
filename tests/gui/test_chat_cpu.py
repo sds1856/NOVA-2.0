@@ -1,7 +1,7 @@
 """Idle CPU of the whole window on the Chat page (M4.6): the animated orb, a blinking
 text cursor and a conversation on screen must stay under NOVA's 2 % idle target, at
 100 % and 200 % scale. Each measurement runs in its own process (``window_cpu_probe``);
-the median of three runs is compared, so one noisy sample on a shared CI machine does
+the median of five 5-second runs is compared, so one noisy sample on a shared CI machine does
 not decide the result."""
 
 from __future__ import annotations
@@ -14,14 +14,14 @@ import sys
 
 import pytest
 
-from tests.gui.test_orb import IDLE_CPU_TARGET_PERCENT, REPO
+from tests.gui.test_orb import CPU_RUNS, CPU_SECONDS, IDLE_CPU_TARGET_PERCENT, REPO
 
 
 def _probe(scale: str, mode: str) -> dict[str, float]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("NOVA_", "QT_"))}
     env["QT_SCALE_FACTOR"] = scale
     result = subprocess.run(  # noqa: S603 - fixed arguments, our own interpreter
-        [sys.executable, "-m", "tests.gui.window_cpu_probe", "3", mode],
+        [sys.executable, "-m", "tests.gui.window_cpu_probe", CPU_SECONDS, mode],
         cwd=REPO,
         env=env,
         capture_output=True,
@@ -34,10 +34,11 @@ def _probe(scale: str, mode: str) -> dict[str, float]:
     return data
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize("mode", ["empty", "conversation"])
 @pytest.mark.parametrize("scale", ["1", "2"])
 def test_window_idle_cpu_is_below_the_target(scale: str, mode: str) -> None:
-    runs = [_probe(scale, mode) for _ in range(3)]
+    runs = [_probe(scale, mode) for _ in range(CPU_RUNS)]
     for data in runs:
         assert data["dpr"] == float(scale)
         assert data["messages"] == (20 if mode == "conversation" else 0)

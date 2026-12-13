@@ -27,6 +27,10 @@ from tests.ui.snapshots import snapshot
 
 REPO = Path(__file__).resolve().parents[2]
 IDLE_CPU_TARGET_PERCENT = 2.0
+# Windows counts CPU time in 15.6 ms ticks: a 5 s window resolves about 0.3 %, and the
+# median of five runs keeps one disturbed run on a shared CI machine from deciding.
+CPU_SECONDS = "5"
+CPU_RUNS = 5
 
 
 class FakeClock:
@@ -169,8 +173,8 @@ def test_a_degenerate_size_does_not_break_painting(host: tuple[QWidget, OrbWidge
 def _probe(scale: str) -> dict[str, float]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("NOVA_", "QT_"))}
     env["QT_SCALE_FACTOR"] = scale
-    result = subprocess.run(
-        [sys.executable, "-m", "tests.gui.orb_cpu_probe", "3"],
+    result = subprocess.run(  # noqa: S603 - fixed arguments, our own interpreter
+        [sys.executable, "-m", "tests.gui.orb_cpu_probe", CPU_SECONDS],
         cwd=REPO,
         env=env,
         capture_output=True,
@@ -183,12 +187,13 @@ def _probe(scale: str) -> dict[str, float]:
     return data
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize("scale", ["1", "2"])
 def test_idle_cpu_is_below_the_target(scale: str) -> None:
     """Measured in its own process (Qt offscreen platform), at 100 % and 200 % scale.
-    The median of three runs is compared, so one noisy sample on a shared CI machine
+    The median of five runs is compared, so one noisy sample on a shared CI machine
     does not decide the result."""
-    runs = [_probe(scale) for _ in range(3)]
+    runs = [_probe(scale) for _ in range(CPU_RUNS)]
     for data in runs:
         assert data["dpr"] == float(scale)
         assert data["still_paints"] == 0, data  # reduced motion: no repaint at all
