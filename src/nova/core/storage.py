@@ -130,6 +130,7 @@ class Storage:
         self._conn = conn
         self._path = path
         self._lock = threading.RLock()
+        self._closed = False
         self._redactor = redactor
         self.migration = migration
         self.recovered_from = recovered_from
@@ -221,12 +222,12 @@ class Storage:
 
     @property
     def schema_version(self) -> int:
-        with self._lock:
-            return current_version(self._conn)
+        with self._reading() as conn:
+            return current_version(conn)
 
     def integrity_check(self) -> str:
-        with self._lock:
-            return str(self._conn.execute("PRAGMA integrity_check").fetchone()[0])
+        with self._reading() as conn:
+            return str(conn.execute("PRAGMA integrity_check").fetchone()[0])
 
     def close(self, timeout: float | None = None) -> bool:
         """Close the database (committed data is already on disk).
@@ -240,6 +241,7 @@ class Storage:
             return False
         try:
             self._conn.close()
+            self._closed = True
         finally:
             self._lock.release()
         return True
@@ -252,20 +254,35 @@ class Storage:
                 yield self._conn
                 self._conn.execute("COMMIT")
             except sqlite3.Error as exc:
-                if self._conn.in_transaction:
-                    self._conn.execute("ROLLBACK")
-                raise StorageError("Database write failed", detail=type(exc).__name__) from exc
+                self._rollback_if_open()
+                raise self._storage_error("write", exc) from exc
             except BaseException:
-                if self._conn.in_transaction:
-                    self._conn.execute("ROLLBACK")
+                self._rollback_if_open()
                 raise
 
-    def _query_one(self, sql: str, params: tuple[Any, ...]) -> tuple[Any, ...] | None:
+    @contextlib.contextmanager
+    def _reading(self) -> Generator[sqlite3.Connection]:
+        """A read under the lock; an SQLite failure becomes a StorageError (cause kept)."""
         with self._lock:
             try:
-                row: tuple[Any, ...] | None = self._conn.execute(sql, params).fetchone()
+                yield self._conn
             except sqlite3.Error as exc:
-                raise StorageError("Database read failed", detail=type(exc).__name__) from exc
+                raise self._storage_error("read", exc) from exc
+
+    def _rollback_if_open(self) -> None:
+        # A closed connection has no transaction to undo, and even asking it
+        # (in_transaction) raises sqlite3.ProgrammingError, which would escape
+        # untranslated in place of the original error.
+        if not self._closed and self._conn.in_transaction:
+            self._conn.execute("ROLLBACK")
+
+    def _storage_error(self, action: str, exc: sqlite3.Error) -> StorageError:
+        message = "Database is closed" if self._closed else f"Database {action} failed"
+        return StorageError(message, detail=type(exc).__name__)
+
+    def _query_one(self, sql: str, params: tuple[Any, ...]) -> tuple[Any, ...] | None:
+        with self._reading() as conn:
+            row: tuple[Any, ...] | None = conn.execute(sql, params).fetchone()
             return row
 
     # ------------------------------------------------------------ settings
@@ -300,14 +317,11 @@ class Storage:
 
     def list_setting_keys(self, prefix: str = "") -> list[str]:
         """Setting keys that start with ``prefix`` exactly (no LIKE wildcards), sorted."""
-        with self._lock:
-            try:
-                rows = self._conn.execute(
-                    "SELECT key FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key",
-                    (len(prefix), prefix),
-                ).fetchall()
-            except sqlite3.Error as exc:
-                raise StorageError("Database read failed", detail=type(exc).__name__) from exc
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT key FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key",
+                (len(prefix), prefix),
+            ).fetchall()
         return [str(r[0]) for r in rows]
 
     def get_meta(self, key: str) -> str | None:
@@ -330,8 +344,6 @@ class Storage:
             conn.execute("DELETE FROM secret_index WHERE secret_id = ?", (secret_id,))
 
     def list_secrets(self) -> list[str]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT secret_id FROM secret_index ORDER BY secret_id"
-            ).fetchall()
+        with self._reading() as conn:
+            rows = conn.execute("SELECT secret_id FROM secret_index ORDER BY secret_id").fetchall()
         return [str(r[0]) for r in rows]

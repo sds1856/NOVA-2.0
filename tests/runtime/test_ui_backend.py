@@ -5,10 +5,7 @@ from __future__ import annotations
 import dataclasses
 import threading
 
-import pytest
-
 from nova import app
-from nova.core.errors import StorageError
 from nova.core.guards import find_secret_objects
 from nova.core.health import ServiceState
 from nova.core.redaction import REDACTOR
@@ -108,16 +105,9 @@ def test_window_state_round_trip_and_limits(services: app.CoreServices) -> None:
     assert backend.load_window_state() is None
 
 
-def test_window_state_errors_are_not_fatal(
-    services: app.CoreServices, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_window_state_errors_are_not_fatal(services: app.CoreServices) -> None:
     backend, _ = make_backend(services)
-
-    def fail(*args: object) -> None:
-        raise StorageError("Database read failed", detail="test")
-
-    monkeypatch.setattr(services.storage, "get_setting", fail)
-    monkeypatch.setattr(services.storage, "set_setting", fail)
+    assert services.storage.close()  # a real storage failure: the database is closed
     assert backend.load_window_state() is None
     backend.save_window_state("abc")  # logged, not raised
 

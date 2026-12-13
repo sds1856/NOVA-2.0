@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -200,11 +201,6 @@ class TestSettings:
             t.join()
         assert db.get_setting("t3.49") == 49
 
-    def test_closed_database_raises_storage_error(self, db: Storage) -> None:
-        db.close()
-        with pytest.raises((StorageError, sqlite3.ProgrammingError)):
-            db.get_setting("x")
-
 
 class TestSecretIndex:
     def test_names_only(self, tmp_path: Path) -> None:
@@ -265,3 +261,75 @@ class TestKeyListingAndClose:
         reopened = Storage.open(tmp_path / "nova.db", backups_dir=tmp_path / "b")
         assert reopened.get_setting("k") == 1
         reopened.close()
+
+
+# Every public operation on a closed database: NOVA's StorageError, never a raw SQLite
+# error, with the original SQLite error kept as the cause. (Regression: writes raised a
+# raw ProgrammingError because the rollback check itself touched the closed connection;
+# list_secrets, schema_version and integrity_check did not translate errors at all.)
+CLOSED_DB_OPERATIONS: dict[str, Callable[[Storage], object]] = {
+    "set_setting": lambda db: db.set_setting("k", 1),
+    "get_setting": lambda db: db.get_setting("k"),
+    "delete_setting": lambda db: db.delete_setting("k"),
+    "list_setting_keys": lambda db: db.list_setting_keys(),
+    "get_meta": lambda db: db.get_meta("schema"),
+    "record_secret": lambda db: db.record_secret("provider.key"),
+    "remove_secret": lambda db: db.remove_secret("provider.key"),
+    "list_secrets": lambda db: db.list_secrets(),
+    "schema_version": lambda db: db.schema_version,
+    "integrity_check": lambda db: db.integrity_check(),
+}
+
+
+class TestClosedDatabase:
+    @pytest.mark.parametrize("operation", sorted(CLOSED_DB_OPERATIONS))
+    def test_raises_storage_error_with_the_sqlite_error_as_cause(
+        self, tmp_path: Path, operation: str
+    ) -> None:
+        db = open_db(tmp_path)
+        assert db.close()
+        with pytest.raises(StorageError, match="Database is closed") as caught:
+            CLOSED_DB_OPERATIONS[operation](db)
+        assert type(caught.value) is StorageError  # not a subclass such as "corrupt"
+        assert isinstance(caught.value.__cause__, sqlite3.ProgrammingError)
+
+    def test_closing_twice_is_harmless(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+        assert db.close()
+        assert db.close()
+
+
+class TestWriteErrorsOnAnOpenDatabase:
+    """The fix must not change how errors on an OPEN database behave."""
+
+    def test_a_failing_write_is_rolled_back_and_translated(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+        db.set_setting("kept", 1)
+        db._conn.execute(  # pyright: ignore[reportPrivateUsage]
+            "CREATE TRIGGER refuse BEFORE INSERT ON settings "
+            "BEGIN SELECT RAISE(ABORT, 'refused by test trigger'); END"
+        )
+        with pytest.raises(StorageError, match="Database write failed") as caught:
+            db.set_setting("new", 2)
+        assert isinstance(caught.value.__cause__, sqlite3.IntegrityError)
+        assert not db._conn.in_transaction  # pyright: ignore[reportPrivateUsage]
+        assert db.get_setting("kept") == 1
+        assert db.get_setting("new") is None
+        db._conn.execute("DROP TRIGGER refuse")  # pyright: ignore[reportPrivateUsage]
+        db.set_setting("new", 2)  # still usable
+        assert db.get_setting("new") == 2
+        db.close()
+
+    def test_non_sqlite_errors_inside_a_write_are_not_translated(self, tmp_path: Path) -> None:
+        db = open_db(tmp_path)
+
+        def write_then_fail() -> None:
+            with db._transaction() as conn:  # pyright: ignore[reportPrivateUsage]
+                conn.execute("INSERT INTO settings VALUES ('x', '1', 'now')")
+                raise ValueError("not a database problem")
+
+        with pytest.raises(ValueError, match="not a database problem"):
+            write_then_fail()
+        assert not db._conn.in_transaction  # pyright: ignore[reportPrivateUsage]
+        assert db.get_setting("x") is None  # rolled back
+        db.close()
