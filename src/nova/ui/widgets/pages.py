@@ -4,7 +4,7 @@ here pretends to work."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from nova.ui import resources, theme
 from nova.ui.contracts import StatusSnapshot
@@ -60,7 +60,6 @@ class ChatPage(QWidget):
         super().__init__(parent)
         self.setAccessibleName("Chat")
         layout = QVBoxLayout(self)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.setSpacing(6)
         self.orb = OrbWidget(self)
         self.orb.setMaximumSize(QSize(340, 340))
@@ -71,9 +70,14 @@ class ChatPage(QWidget):
         self.detail = QLabel(self)
         self.detail.setProperty("role", "muted")
         self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        for label in (self.headline, self.detail):
+            label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        # Orb and status stay together, centred; spare height goes above and below.
+        layout.addStretch(1)
         layout.addWidget(self.orb, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self.headline)
         layout.addWidget(self.detail)
+        layout.addStretch(1)
         self.apply_status(None)
 
     def apply_status(self, snapshot: StatusSnapshot | None) -> None:

@@ -280,3 +280,18 @@ def test_system_reduced_motion_is_a_safe_bool(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(sys, "platform", "linux")
     assert windows.client_area_animation_enabled() is None
     assert platform.system_prefers_reduced_motion() is False
+
+
+def test_orb_and_status_stay_together_on_a_tall_page(qapp: QApplication) -> None:
+    window = MainWindow(FakeBackend())
+    window.resize(1600, 1000)
+    window.show()
+    QApplication.processEvents()
+    try:
+        page = window.chat_page
+        gap = page.headline.geometry().top() - page.orb.geometry().bottom()
+        assert 0 <= gap <= 24
+        assert page.detail.geometry().top() - page.headline.geometry().bottom() <= 24
+    finally:
+        window.close()
+        window.deleteLater()
