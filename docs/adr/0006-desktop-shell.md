@@ -78,8 +78,10 @@ Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
 ### The chat (M4.6)
 
 - `nova.ui.viewmodels.chat.ChatViewModel` (no Qt, injected clock) holds the
-  conversation in memory. A sent message is followed by the fixed local notice "NOVA is
-  not connected to an AI yet. AI functionality arrives in M5." There is no sender other
+  conversation in memory. The first message of a conversation is followed by the fixed
+  local notice "NOVA is not connected to an AI yet. AI functionality arrives in M5.",
+  once (it comes back with the next message only if it was dropped with the oldest
+  messages, so the kept history always explains itself). There is no sender other
   than the user and that notice, and nothing that could produce a reply (no timer, task
   or thread). Empty messages are ignored; a message over 4,000 characters stays in the
   field and the limit is explained. At most 400 messages are kept (oldest dropped).
@@ -90,7 +92,8 @@ Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
 - The conversation is a `QListView` with a custom delegate: only visible messages are
   painted, text is laid out once per width as plain text (no rich text, links or
   images), and long words wrap anywhere. Arrow keys move between messages, Ctrl+C
-  copies one, and screen readers read "You, 14:02: ...".
+  copies one (also from the right-click menu, opened with a non-blocking popup), and
+  screen readers read "You, 14:02: ...".
 - The input bar: Enter sends, Shift+Enter adds a line, Tab moves on; the field grows to
   six lines. The microphone button only shows "Voice input arrives in a later
   milestone." (also announced to screen readers).

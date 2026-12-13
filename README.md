@@ -46,8 +46,9 @@ uv run nova --gui
 ```
 
 In the desktop window the Chat page already takes messages (Enter sends, Shift+Enter
-starts a new line), but NOVA is not connected to an AI yet: each message is followed by
-a notice that AI functionality arrives in M5, and nothing ever answers. The conversation
+starts a new line), but NOVA is not connected to an AI yet: the first message of a
+conversation is followed by a notice that AI functionality arrives in M5, and nothing
+ever answers. The conversation
 is kept in memory only and is gone when NOVA closes. The microphone button only says
 that voice input arrives in a later milestone; NOVA never opens a microphone.
 

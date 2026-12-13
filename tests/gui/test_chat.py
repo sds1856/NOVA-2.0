@@ -8,8 +8,8 @@ import time
 from collections.abc import Callable, Iterator
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QShortcut
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt
+from PySide6.QtGui import QColor, QContextMenuEvent, QGuiApplication, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -214,11 +214,14 @@ def test_a_sent_message_is_rendered_with_the_notice_after_it(page: ChatPage) -> 
     assert any(color.lightness() > 150 for color in colors)
 
 
-def test_every_message_gets_its_own_notice(page: ChatPage) -> None:
+def test_the_notice_is_shown_once_per_conversation(page: ChatPage) -> None:
     for text in ("one", "two", "three"):
         send(page, text)
     texts = [m.text for m in page.chat.messages]
-    assert texts == ["one", SYSTEM_NOTICE, "two", SYSTEM_NOTICE, "three", SYSTEM_NOTICE]
+    assert texts == ["one", SYSTEM_NOTICE, "two", "three"]
+    model = page.conversation.message_model
+    shown = [model.index(row, 0).data() for row in range(model.rowCount())]
+    assert shown.count(SYSTEM_NOTICE) == 1
 
 
 def test_markup_is_shown_as_typed_never_interpreted(page: ChatPage) -> None:
@@ -366,14 +369,47 @@ def test_arrow_keys_move_through_messages_and_ctrl_c_copies(page: ChatPage) -> N
     view = page.conversation
     view.setFocus(Qt.FocusReason.TabFocusReason)
     assert view.keyboard_focused
-    assert view.currentIndex().row() == 3  # the newest message
+    assert view.currentIndex().row() == 2  # the newest message ("two")
     QTest.keyClick(view, Qt.Key.Key_Up)
-    QTest.keyClick(view, Qt.Key.Key_Up)
-    assert view.currentIndex().row() == 1
+    assert view.currentIndex().row() == 1  # the notice
     QTest.keyClick(view, Qt.Key.Key_Home)
     assert view.currentIndex().row() == 0
     QTest.keyClick(view, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
     assert QGuiApplication.clipboard().text() == "one"
+
+
+def test_right_click_copy_message(page: ChatPage) -> None:
+    for text in ("first message", "second message"):
+        send(page, text)
+    QGuiApplication.clipboard().clear()
+    view = page.conversation
+    view.setCurrentIndex(view.message_model.index(3, 0))
+    target = view.visualRect(view.message_model.index(0, 0)).center()
+    event = QContextMenuEvent(
+        QContextMenuEvent.Reason.Mouse, target, view.viewport().mapToGlobal(target)
+    )
+    QApplication.sendEvent(view.viewport(), event)  # a real right-click; returns at once
+    menu = view.context_menu
+    assert menu is not None
+    assert menu.isVisible()
+    assert view.currentIndex().row() == 0  # the clicked message, not the selected one
+    (action,) = menu.actions()
+    assert action.text() == ChatView.COPY_TEXT
+    action.trigger()
+    menu.close()
+    assert QGuiApplication.clipboard().text() == "first message"
+
+
+def test_right_click_outside_a_message_opens_no_menu(page: ChatPage) -> None:
+    send(page, "only one")
+    view = page.conversation
+    below = view.viewport().rect().bottomLeft() - QPoint(-4, 4)
+    assert not view.indexAt(below).isValid()
+    event = QContextMenuEvent(
+        QContextMenuEvent.Reason.Mouse, below, view.viewport().mapToGlobal(below)
+    )
+    QApplication.sendEvent(view.viewport(), event)
+    assert view.context_menu is None
 
 
 def test_the_input_bar_shows_focus(page: ChatPage) -> None:
@@ -439,12 +475,15 @@ def test_dropped_messages_leave_the_view(qapp: QApplication) -> None:
     view.resize(600, 400)
     view.show()
     try:
-        for text in ("one", "two", "three"):
+        for text in ("one", "two", "three", "four"):
             chat.submit(text)
         QApplication.processEvents()
         model = view.message_model
-        assert model.rowCount() == 4
-        assert model.index(0, 0).data() == "two"
+        assert [model.index(row, 0).data() for row in range(model.rowCount())] == [
+            "two",
+            "three",
+            "four",
+        ]
         assert view.delegate.cached_layouts <= 4
         chat.clear()
         assert model.rowCount() == 0

@@ -2,9 +2,11 @@
 
 M4 has no AI. The conversation is UI only:
 
-* A message the user sends is shown, followed by one honest local notice
-  (``SYSTEM_NOTICE``). Nothing ever answers: there is no reply, typing indicator or
-  "thinking" state, because nothing could produce one.
+* A message the user sends is shown. The first one in a conversation is followed by
+  one honest local notice (``SYSTEM_NOTICE``), once: whenever the conversation holds
+  no notice (it started, was cleared, or the notice was dropped with the oldest
+  messages), the next message brings it back. Nothing ever answers: there is no
+  reply, typing indicator or "thinking" state, because nothing could produce one.
 * Nothing leaves this object. It holds no backend, kernel or storage reference, so a
   message cannot reach the kernel, the database, a log or the network; the conversation
   lives in memory only and is gone when NOVA closes (``clear`` is also called then).
@@ -123,6 +125,11 @@ class ChatViewModel:
     def has_messages(self) -> bool:
         return bool(self._messages)
 
+    @property
+    def notice_shown(self) -> bool:
+        """True while the conversation holds the AI-not-connected notice."""
+        return any(message.sender is Sender.SYSTEM for message in self._messages)
+
     def subscribe(self, listener: ChatListener) -> Callable[[], None]:
         self._listeners.append(listener)
 
@@ -133,19 +140,18 @@ class ChatViewModel:
         return unsubscribe
 
     def submit(self, text: str) -> SubmitResult:
-        """Show the user's message and the local notice. Nothing else happens: no reply
-        is generated and the text goes nowhere."""
+        """Show the user's message (and the local notice, if the conversation has none
+        yet). Nothing else happens: no reply is generated and the text goes nowhere."""
         result = check(text)
         if result is not SubmitResult.SENT:
             return result
         now = self._clock()
-        added = (
-            self._new(Sender.USER, normalize(text), now),
-            self._new(Sender.SYSTEM, SYSTEM_NOTICE, now),
-        )
+        added = [self._new(Sender.USER, normalize(text), now)]
+        if not self.notice_shown:
+            added.append(self._new(Sender.SYSTEM, SYSTEM_NOTICE, now))
         self._messages.extend(added)
         removed = self._trim()
-        self._emit(ChatChange(added=added, removed=removed))
+        self._emit(ChatChange(added=tuple(added), removed=removed))
         return SubmitResult.SENT
 
     def clear(self) -> None:

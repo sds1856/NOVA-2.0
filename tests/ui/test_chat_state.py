@@ -108,7 +108,7 @@ def test_no_reply_is_ever_simulated(vm: ChatViewModel, clock: FakeWallClock) -> 
     users = [m for m in vm.messages if m.sender is Sender.USER]
     others = [m for m in vm.messages if m.sender is not Sender.USER]
     assert [m.text for m in users] == texts
-    assert [m.text for m in others] == [SYSTEM_NOTICE] * len(texts)
+    assert [m.text for m in others] == [SYSTEM_NOTICE]  # the notice, once
     assert {m.sender for m in others} == {Sender.SYSTEM}
     assert set(Sender) == {Sender.USER, Sender.SYSTEM}  # no assistant / AI sender exists
     before = vm.messages
@@ -120,7 +120,7 @@ def test_messages_carry_their_time_from_the_clock(vm: ChatViewModel, clock: Fake
     vm.submit("first")
     clock.now = START.replace(hour=9, minute=5)
     vm.submit("second")
-    assert [m.time_label for m in vm.messages] == ["14:02", "14:02", "09:05", "09:05"]
+    assert [m.time_label for m in vm.messages] == ["14:02", "14:02", "09:05"]
     assert vm.messages[0].accessible_text == "You, 14:02: first"
     assert vm.messages[1].accessible_text == f"System notice, 14:02: {SYSTEM_NOTICE}"
 
@@ -139,16 +139,62 @@ def test_message_text_stays_out_of_reprs(vm: ChatViewModel) -> None:
     assert "hunter2" not in repr(vm.messages)
 
 
-def test_old_messages_are_dropped_in_pairs(clock: FakeWallClock) -> None:
-    vm = ChatViewModel(clock, max_messages=4)
+def test_the_notice_is_shown_once_per_conversation(vm: ChatViewModel) -> None:
     changes = record(vm)
     for text in ("one", "two", "three"):
         vm.submit(text)
-    assert [m.text for m in vm.messages if m.sender is Sender.USER] == ["two", "three"]
-    assert len(vm.messages) == 4
-    assert vm.messages[0].sender is Sender.USER  # never a notice without its message
-    assert changes[-1].removed == 2
-    assert len(changes[-1].added) == 2
+    assert [m.text for m in vm.messages] == ["one", SYSTEM_NOTICE, "two", "three"]
+    assert [len(change.added) for change in changes] == [2, 1, 1]
+    assert vm.notice_shown
+
+
+def test_a_new_conversation_shows_the_notice_again(vm: ChatViewModel) -> None:
+    vm.submit("one")
+    vm.clear()
+    assert not vm.notice_shown
+    vm.submit("two")
+    vm.submit("three")
+    assert [m.text for m in vm.messages] == ["two", SYSTEM_NOTICE, "three"]
+
+
+def test_old_messages_are_dropped_oldest_first(clock: FakeWallClock) -> None:
+    vm = ChatViewModel(clock, max_messages=4)
+    changes = record(vm)
+    for text in ("one", "two", "three", "four"):
+        vm.submit(text)
+    # "one" goes; its notice would be left at the top without it, so it goes too.
+    assert [m.text for m in vm.messages] == ["two", "three", "four"]
+    assert changes[-1] == ChatChange(added=changes[-1].added, removed=2)
+    assert not vm.notice_shown
+
+
+def test_a_dropped_notice_comes_back_with_the_next_message(clock: FakeWallClock) -> None:
+    """With the notice gone from the kept history, the next message brings it back, so
+    a long conversation never loses the explanation."""
+    vm = ChatViewModel(clock, max_messages=4)
+    for text in ("one", "two", "three", "four", "five"):
+        vm.submit(text)
+    assert vm.notice_shown
+    assert [m.text for m in vm.messages] == ["three", "four", "five", SYSTEM_NOTICE]
+    assert len(vm.messages) <= 4
+
+
+@pytest.mark.parametrize("limit", [2, 3, 5, 400])
+def test_the_cap_holds_and_the_top_is_never_an_orphan_notice(
+    clock: FakeWallClock, limit: int
+) -> None:
+    vm = ChatViewModel(clock, max_messages=limit)
+    for number in range(limit * 3):
+        vm.submit(f"message {number}")
+        messages = list(vm.messages)
+        assert len(messages) <= limit
+        assert messages[0].sender is Sender.USER
+        assert sum(m.sender is Sender.SYSTEM for m in messages) <= 1
+
+
+def test_the_default_cap_is_400() -> None:
+    assert chat.MAX_MESSAGES == 400
+    assert MAX_MESSAGE_CHARS == 4000
 
 
 def test_an_odd_limit_never_leaves_an_orphan_notice(clock: FakeWallClock) -> None:
@@ -171,7 +217,7 @@ def test_clear_forgets_everything(vm: ChatViewModel) -> None:
     changes = record(vm)
     vm.clear()
     assert vm.messages == ()
-    assert changes == [ChatChange(removed=4)]
+    assert changes == [ChatChange(removed=3)]
     vm.clear()  # nothing to clear: no change event
     assert len(changes) == 1
 

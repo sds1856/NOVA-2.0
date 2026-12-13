@@ -288,6 +288,7 @@ class ChatView(QListView):
         super().__init__(parent)
         self.keyboard_focused = False
         self.reduced_motion = False
+        self.context_menu: QMenu | None = None  # the open (or last) message menu
         self.message_model = MessageListModel(chat, self)
         self.delegate = MessageDelegate(self)
         self.setModel(self.message_model)
@@ -380,10 +381,17 @@ class ChatView(QListView):
         return True
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802 - Qt API
+        """Right-click on a message: "Copy message". The menu opens with ``popup`` (not
+        a nested ``exec`` loop), so nothing waits on it."""
         index = self.indexAt(event.pos())
         if not index.isValid():
+            event.ignore()
             return
         self.setCurrentIndex(index)
         menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.setAccessibleName("Message actions")
         menu.addAction(self.COPY_TEXT, self.copy_current)
-        menu.exec(event.globalPos())
+        self.context_menu = menu
+        menu.popup(event.globalPos())
+        event.accept()

@@ -35,7 +35,7 @@ def main() -> None:
     window.apply_status(snapshot())  # idle
     page = window.chat_page
     if mode == "conversation":
-        for number in range(10):
+        for number in range(19):  # 19 messages and the notice
             page.input_bar.editor.setPlainText(f"Message number {number}, with a few words.")
             page.input_bar.submit()
     page.focus_input()  # the text cursor blinks while measuring
