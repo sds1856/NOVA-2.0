@@ -27,7 +27,15 @@ REQUIRE_GUI = os.environ.get("NOVA_REQUIRE_GUI") == "1"
 # A 1920x1080 test screen at 100 % (Qt's offscreen default, 800x600, is smaller than
 # NOVA's minimum window size). The screen file lives next to this conftest.
 SCREEN_CONFIG = Path(__file__).resolve().parent / "offscreen_screen.json"
-OFFSCREEN_ARGV = ["nova-tests", "-platform", f"offscreen:configfile={SCREEN_CONFIG.as_posix()}"]
+
+
+def _screen_config_arg() -> str:
+    """Qt splits platform options on ':', so a Windows path (D:/...) cannot be given:
+    pass the file relative to the working directory (pytest runs from the repo)."""
+    return Path(os.path.relpath(SCREEN_CONFIG, Path.cwd())).as_posix()
+
+
+OFFSCREEN_ARGV = ["nova-tests", "-platform", f"offscreen:configfile={_screen_config_arg()}"]
 _PROBE = (
     "from PySide6.QtWidgets import QApplication\n"
     f"app = QApplication({OFFSCREEN_ARGV!r})\n"
@@ -75,6 +83,8 @@ def pytest_runtest_makereport(
 
 @pytest.fixture(scope="session")
 def qapp() -> QApplication:
+    if QT_PROBLEM is not None:  # never create a QApplication that would abort pytest
+        pytest.fail(f"Qt is not usable: {QT_PROBLEM}")
     from PySide6.QtWidgets import QApplication
 
     existing = QApplication.instance()
