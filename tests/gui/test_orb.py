@@ -215,7 +215,10 @@ def test_the_chat_page_orb_follows_real_status(qapp: QApplication) -> None:
         window.deleteLater()
 
 
-def test_switching_page_pauses_the_orb(qapp: QApplication) -> None:
+def test_switching_page_pauses_the_orb(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Pinned: GitHub's Windows runner has Windows animations turned off, and NOVA then
+    # (correctly) shows the static orb.
+    monkeypatch.setattr(platform, "system_prefers_reduced_motion", lambda: False)
     window = MainWindow(FakeBackend())
     window.show()
     QApplication.processEvents()
@@ -271,7 +274,9 @@ def test_a_windows_setting_change_is_picked_up_on_refresh(
 
 
 def test_system_reduced_motion_is_a_safe_bool(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert isinstance(platform.system_prefers_reduced_motion(), bool)
+    value = platform.system_prefers_reduced_motion()
+    print(f"system prefers reduced motion: {value}")  # the real setting, on Windows CI
+    assert isinstance(value, bool)
     monkeypatch.setattr(sys, "platform", "linux")
     assert windows.client_area_animation_enabled() is None
     assert platform.system_prefers_reduced_motion() is False
