@@ -128,6 +128,7 @@ class MainWindow(QMainWindow):
         self._status_collapsed = False  # medium layout: the user hid the panel
         self._drawer_open = False  # compact layout: the drawer is showing
         self._spec: LayoutSpec | None = None
+        self._last_sequence = 0
         self.show_page("chat")
         self._restore_geometry()
         self.apply_layout(layout_for_width(self.width()))
@@ -153,6 +154,12 @@ class MainWindow(QMainWindow):
             self.chat_page.focus_input(Qt.FocusReason.ShortcutFocusReason)
 
     def apply_status(self, snapshot: StatusSnapshot | None) -> None:
+        """Show a snapshot. One older than the last shown is ignored: the start-up
+        snapshot and live ones can arrive in either order, and status never goes back."""
+        if snapshot is not None:
+            if snapshot.sequence < self._last_sequence:
+                return
+            self._last_sequence = snapshot.sequence
         self.chat_page.apply_status(snapshot)
         self.status_panel.apply_status(snapshot)
         if snapshot is not None:

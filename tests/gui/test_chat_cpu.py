@@ -1,5 +1,6 @@
-"""Idle CPU of the whole window on the Chat page (M4.6): the animated orb, a blinking
-text cursor and a conversation on screen must stay under NOVA's 2 % idle target, at
+"""Idle CPU of the whole window on the Chat page (M4.6, M4.7): the animated orb, a
+blinking text cursor, the status panel receiving a snapshot every second and a
+conversation on screen must stay under NOVA's 2 % idle target, at
 100 % and 200 % scale. Each measurement runs in its own process (``window_cpu_probe``);
 the median of five 5-second runs is compared, so one noisy sample on a shared CI machine does
 not decide the result."""
@@ -43,6 +44,8 @@ def test_window_idle_cpu_is_below_the_target(scale: str, mode: str) -> None:
         assert data["dpr"] == float(scale)
         assert data["messages"] == (20 if mode == "conversation" else 0)
         assert data["orb_paints"] > 0  # the orb really animated while measuring
+        assert data["status_shown"]  # the docked status panel is on screen
+        assert data["snapshots"] >= 3  # and received live snapshots
     cpu = statistics.median(r["cpu"] for r in runs)
     samples = [round(r["cpu"], 2) for r in runs]
     print(f"window idle CPU ({mode}) at scale {scale}: median {cpu:.2f} % of {samples}")

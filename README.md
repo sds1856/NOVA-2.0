@@ -52,6 +52,12 @@ ever answers. The conversation
 is kept in memory only and is gone when NOVA closes. The microphone button only says
 that voice input arrives in a later milestone; NOVA never opens a microphone.
 
+The window's System status panel shows NOVA's real state, updated about once a second:
+overall health, the seven core services with the reason for any problem, the kernel
+(modules, event bus, dropped events, workers), the network ("No network traffic" when
+no connectivity targets are configured), privacy, version and uptime. Secret values
+never appear in it.
+
 `nova --diagnose` exits with code 0 when every service is OK and 1 when any service runs
 in degraded mode. Code 2 means NOVA could not use its data folder.
 

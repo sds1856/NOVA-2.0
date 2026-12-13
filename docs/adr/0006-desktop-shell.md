@@ -102,6 +102,26 @@ Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
   of the whole window is measured at 100 % and 200 % scale, with and without a
   conversation.
 
+### The status panel (M4.7)
+
+- `nova.ui.viewmodels.status_panel` (no Qt) maps each snapshot to rows: overall health
+  and phase; the seven core services (config, logging, storage, secrets, connectivity,
+  kernel, modules) always in that order, with "Not reported yet" for one the backend
+  has not reported (never "OK"), and any further service after them; kernel state,
+  active modules (failed or blocked ones named with their reason), event bus, dropped
+  events, tasks and workers, kernel warnings; network ("No network traffic" when no
+  targets are configured); privacy (`[privacy] local_only`); version and uptime.
+- Before the first snapshot every row says "Waiting…"; starting, degraded and failed
+  states say so in words, with the reason under the row. Status is never colour only.
+- Text comes from snapshots, which the backend has already redacted; tests feed a
+  registered secret through the real core and check that it reaches no panel text,
+  tooltip or accessible name.
+- Updates: the existing bridge delivers snapshots on the GUI thread (no polling, no
+  timer in the panel). A snapshot older than the last one shown is ignored. Uptime is
+  shown to the minute and loop lag to the millisecond, and a row touches its widgets
+  only when its own text changed, so the usual snapshot every second repaints nothing;
+  a hidden panel repaints nothing at all.
+
 ### Scope guards (M4)
 
 - Chat is UI only and not saved; after each message a local system notice says that AI
