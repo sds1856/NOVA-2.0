@@ -121,9 +121,14 @@ storage is not available, NOVA says so and saves nothing. Logs, error messages a
 `--diagnose` output mask secrets automatically. Turning on **BitLocker** (free, built into
 Windows) protects the data folder at rest.
 
-**Network:** with the default settings NOVA makes **no network connections at all**.
-Connectivity checks only run against hosts you configure (and, from M6, the AI providers
-you set up).
+**Network:** with the default settings NOVA makes **no external network connections**:
+no TCP or UDP traffic leaves your PC, and no host names are looked up. Connectivity
+checks only run against hosts you configure (and, from M6, the AI providers you set up).
+On Windows, tools such as Resource Monitor or `Get-NetTCPConnection` may show NOVA's
+Python process holding **one pair of connected `127.0.0.1` sockets**. That pair is
+internal: Python's asyncio event loop, which runs NOVA's kernel, connects it to itself
+so other threads (the window, the tray, Ctrl+C) can wake the loop. It never reaches
+another program or computer.
 
 ## Degraded mode
 

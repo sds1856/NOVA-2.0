@@ -95,7 +95,7 @@ sign-out is not needed):
 
 | # | Step | Expected |
 |---|---|---|
-| 8.1 | With the default configuration, watch Resource Monitor > Network > python.exe (or `Get-NetTCPConnection -OwningProcess <pid>`) for a minute. | No network connections. |
+| 8.1 | With the default configuration, watch Resource Monitor > Network > python.exe (or `Get-NetTCPConnection` / `Get-NetUDPEndpoint -OwningProcess <pid>`) for a minute. Check every NOVA process: `nova.exe`, the venv's `python.exe` launcher and the Python interpreter it starts. | No external network connections and no external TCP or UDP traffic: no remote address other than `127.0.0.1`, no UDP endpoints, no bytes sent or received in Resource Monitor. Windows may show **one** connected `127.0.0.1` socket pair (two Established rows pointing at each other, sometimes with a Bound row on the same port) on the interpreter process. That is internal event-loop communication: Python's asyncio loop that runs NOVA's kernel connects it to itself so the window, tray and Ctrl+C can wake it. Anything else (another remote address, a second pair, a Listen state, any UDP) is a failure. |
 | 8.2 | Read the status panel's Network and Privacy rows and Settings > Privacy and Connectivity. | "No network traffic"; AI providers and API keys, voice input and memory are marked "Later milestone". |
 
 ## What is already automated (Windows CI on every push)
@@ -114,4 +114,4 @@ sign-out is not needed):
 - Idle CPU below 2 % at 100 % and 200 % (orb alone and whole window).
 - The wheel contains the fonts, every icon and their licences, and loads them
   (`tests/integration/test_packaging.py`).
-- No network traffic by default (`tests/integration/test_no_network.py`).
+- No external network traffic by default: only loopback is allowed, every other connection and DNS lookup fails the test (`tests/integration/test_no_network.py`).
