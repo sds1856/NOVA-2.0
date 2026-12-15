@@ -18,7 +18,10 @@ jobs:
       - name: Windows UI Automation regression test (what Narrator gets)
         env:
           NOVA_REQUIRE_GUI: "1"
-        run: uv run pytest tests/gui/test_uia_tree.py tests/gui/test_screen_reader.py -v -s -rA -p no:cacheprovider
+        run: |
+          uv run pytest tests/gui/test_uia_tree.py tests/gui/test_screen_reader.py -v -s -rA -p no:cacheprovider
+          if ($LASTEXITCODE) { exit 1 }
+          foreach ($i in 2, 3) { uv run pytest tests/gui/test_uia_tree.py -q -p no:cacheprovider; if ($LASTEXITCODE) { exit 1 } }
       - name: Lab and NOVA tree for the log
         if: always()
         run: |

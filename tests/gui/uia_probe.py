@@ -140,6 +140,10 @@ def main() -> None:
                 reader.kill()
             reader.wait()
             seconds = round(time.monotonic() - started, 1)
+        settle = time.monotonic() + 2  # Qt may queue what UI Automation asked for
+        while time.monotonic() < settle:
+            app.processEvents()
+            time.sleep(0.01)
         stdout = out_path.read_bytes().decode("utf-8", "replace").lstrip("\ufeff")
         stderr = err_path.read_bytes().decode("utf-8", "replace")
     try:

@@ -57,7 +57,9 @@ foreach ($w in $windows) { Read-Element $w 0 $w.Current.Name }
 $selections = New-Object System.Collections.ArrayList
 foreach ($name in @($Select -split '\|' | Where-Object { $_ })) {
     $result = 'not found'
-    $named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)
+    $named = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)),
+        (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::RadioButton)))
     foreach ($w in $windows) {
         $target = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $named)
         if ($target -eq $null) { continue }
