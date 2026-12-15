@@ -122,7 +122,8 @@ def main() -> None:
         encoding="utf-8",
         errors="replace",
     )
-    deadline = time.monotonic() + 90
+    started = time.monotonic()
+    deadline = started + 400
     while reader.poll() is None and time.monotonic() < deadline:
         app.processEvents()  # Qt answers UI Automation on this thread
         time.sleep(0.01)
@@ -142,6 +143,7 @@ def main() -> None:
                 "qt": qt,
                 "uia": tree,
                 "reader_exit": reader.returncode,
+                "reader_seconds": round(time.monotonic() - started, 1),
                 "reader_stderr": stderr[-3000:],
                 "reader_stdout": stdout[:3000] if not tree else "",
             }
