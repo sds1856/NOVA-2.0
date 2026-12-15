@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -102,34 +103,38 @@ def main() -> None:
         "motion": [qt_view(segment) for segment in window.settings_page.motion.segments.values()],
         "tray": qt_view(window.settings_page.tray),
     }
-    powershell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / (
+    powershell = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / (
         r"System32\WindowsPowerShell\v1.0\powershell.exe"
     )
-    reader = subprocess.Popen(  # noqa: S603 - fixed local command
-        [
-            str(powershell),
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(DUMP),
-            "-ProcessId",
-            str(os.getpid()),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    started = time.monotonic()
-    deadline = started + 400
-    while reader.poll() is None and time.monotonic() < deadline:
-        app.processEvents()  # Qt answers UI Automation on this thread
-        time.sleep(0.01)
-    if reader.poll() is None:
-        reader.kill()
-    stdout, stderr = reader.communicate()
+    with tempfile.TemporaryDirectory(prefix="nova-uia-") as folder:
+        out_path = Path(folder) / "uia.json"
+        err_path = Path(folder) / "uia.err"
+        # Files, not pipes: a large tree would fill a pipe and block the reader.
+        with out_path.open("wb") as out, err_path.open("wb") as err:
+            reader = subprocess.Popen(  # noqa: S603 - fixed local command
+                [
+                    str(powershell),
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(DUMP),
+                    "-ProcessId",
+                    str(os.getpid()),
+                ],
+                stdout=out,
+                stderr=err,
+            )
+            started = time.monotonic()
+            deadline = started + 300
+            while reader.poll() is None and time.monotonic() < deadline:
+                app.processEvents()  # Qt answers UI Automation on this thread
+                time.sleep(0.01)
+            if reader.poll() is None:
+                reader.kill()
+            reader.wait()
+        stdout = out_path.read_bytes().decode("utf-8", "replace").lstrip("\ufeff")
+        stderr = err_path.read_bytes().decode("utf-8", "replace")
     try:
         tree: object = json.loads(stdout) if stdout.strip() else []
     except json.JSONDecodeError:
