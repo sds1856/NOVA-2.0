@@ -111,7 +111,32 @@ sign-out is not needed):
 - WCAG AA contrast of every label as rendered, in every state (`tests/gui/test_contrast.py`).
 - Tab order, roving sidebar focus, shortcuts, focus rings, accessible names and
   screen-reader announcements (`tests/gui/test_accessibility.py`).
-- Idle CPU below 2 % at 100 % and 200 % (orb alone and whole window).
+- What Qt hands a screen reader, read through Qt's accessibility layer: the voice
+  notice is announced politely with the first message only and again in a new
+  conversation; the Chat, Memory, Skills and Settings buttons have their name,
+  shortcut and selected state, also in the icon-only sidebar; the microphone button
+  only announces its notice and never asks for a microphone or loads an audio library;
+  Reduce motion is saved to the database, announced "Saved." and restored after a
+  restart, and a failed save is announced assertively; configuration values are
+  read-only text; no secret appears anywhere in the accessibility tree
+  (`tests/gui/test_screen_reader.py`). Narrator's own speech is still steps 5.1 to 5.6.
+- The orb follows the real backend through Starting, Idle, Degraded, Error and
+  Shutting down, with the matching description and tooltip
+  (`tests/gui/test_orb_real_status.py`).
+- Idle CPU below 2 % at 100 % and 200 % (orb alone and whole window). The report
+  `uv run python -m tests.gui.cpu_report` measures 100, 125, 150 and 200 % with
+  Qt's scale factor (`tests/gui/cpu_report.py`); Windows display settings themselves
+  are still checked by hand.
 - The wheel contains the fonts, every icon and their licences, and loads them
   (`tests/integration/test_packaging.py`).
 - No external network traffic by default: only loopback is allowed, every other connection and DNS lookup fails the test (`tests/integration/test_no_network.py`).
+
+All of the automatable checks can be run locally in one command from the project
+folder (Windows PowerShell 5.1 or later). It writes only under
+`C:\nova-verify\auto-m4`, never touches NOVA's real data folder or a running NOVA,
+and lists what still needs a person (MANUAL REQUIRED) or this PC cannot do
+(UNSUPPORTED) without marking it as passed:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-m4.ps1
+```

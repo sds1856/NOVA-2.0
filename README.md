@@ -197,6 +197,7 @@ config/             config.example.toml: every setting, documented (never secret
 docs/adr/           architecture decision records
 docs/modules.md     how to write a module
 docs/windows-manual-checklist.md   what a person checks on real Windows before a merge
+scripts/verify-m4.ps1              runs every automatable M4 check on a Windows PC
 ```
 
 ## Dependencies and licenses
