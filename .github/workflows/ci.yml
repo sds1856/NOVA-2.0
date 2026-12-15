@@ -15,10 +15,15 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Install (locked)
         run: uv sync --locked
-      - name: Read NOVA's window through Windows UI Automation
+      - name: Windows UI Automation regression test (what Narrator gets)
+        env:
+          NOVA_REQUIRE_GUI: "1"
+        run: uv run pytest tests/gui/test_uia_tree.py tests/gui/test_screen_reader.py -v -s -rA -p no:cacheprovider
+      - name: Lab and NOVA tree for the log
+        if: always()
         run: |
           uv run python -m tests.gui.uia_probe --lab > uia.json
-          uv run python -c "import json; d=json.load(open('uia.json')); print('reader exit', d['reader_exit'], d.get('reader_seconds'), d['reader_stderr'], (d.get('reader_stdout') or '')[:300]); print(json.dumps(d['qt'], indent=1)); [print(e['window'][:12].ljust(12), str(e['depth']).rjust(2), e['controlType'].ljust(12), (e['localizedControlType'] or '').ljust(14), repr(e['name'])[:44].ljust(44), e['className'][:22].ljust(22), e['patterns'], 'toggle=' + e['toggleState'], 'sel=' + e['isSelected']) for e in d['uia'] if e['depth'] < 2 or any(k in (e['name'] or '') for k in ('Reduce','Tray','Chat','Memory','Skills','Settings','Lab','motion'))]"
+          uv run python -c "import json; d=json.load(open('uia.json')); print('reader', d['reader_exit'], d.get('reader_seconds'), d['reader_stderr'][:500]); print('selected', d['selected'], 'after', d['after']); [print(e['window'][:12].ljust(12), str(e['depth']).rjust(2), e['controlType'].ljust(12), (e['localizedControlType'] or '').ljust(14), repr(e['name'])[:44].ljust(44), e['className'][:22].ljust(22), e['patterns'], 'toggle=' + e['toggleState'], 'sel=' + e['isSelected']) for e in d['uia'] if e['className'] in ('NavButton','Segment','ToggleSwitch') or e['window'] != 'NOVA']"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -3,7 +3,9 @@
 Run in its own process on Windows (Qt's real ``windows`` platform). It shows NOVA's
 window on the Settings page and, while Qt keeps answering, has Windows PowerShell read
 the window through .NET's UI Automation client (``uia_dump.ps1``), the API screen
-readers use. Prints one JSON line: Qt's own view of the controls and the UIA tree.
+readers use. Then, as a screen reader's "select" does, it selects "Reduce motion: On"
+and the Memory page through UI Automation. Prints one JSON line: Qt's own view of the
+controls, the UIA tree (read before selecting), the selections and what NOVA did.
 
 Usage: python -m tests.gui.uia_probe [--lab]
 """
@@ -14,7 +16,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 DUMP = Path(__file__).with_name("uia_dump.ps1")
+SELECT = ("Reduce motion: On", "Memory")  # Settings first: Memory hides the Settings page
 
 
 class _PaintedRadio(QRadioButton):
@@ -83,7 +85,8 @@ def main() -> None:
     resources.load_fonts()
     theme.apply_theme(app)
     platform.system_prefers_reduced_motion = lambda: True  # a still orb
-    window = MainWindow(FakeBackend(running()))
+    backend = FakeBackend(running())
+    window = MainWindow(backend)
     window.resize(1400, 980)
     window.show()
     window.apply_status(running())
@@ -106,39 +109,39 @@ def main() -> None:
     powershell = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / (
         r"System32\WindowsPowerShell\v1.0\powershell.exe"
     )
-    with tempfile.TemporaryDirectory(prefix="nova-uia-") as folder:
-        out_path = Path(folder) / "uia.json"
-        err_path = Path(folder) / "uia.err"
-        # Files, not pipes: a large tree would fill a pipe and block the reader.
-        with out_path.open("wb") as out, err_path.open("wb") as err:
-            reader = subprocess.Popen(  # noqa: S603 - fixed local command
-                [
-                    str(powershell),
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(DUMP),
-                    "-ProcessId",
-                    str(os.getpid()),
-                ],
-                stdout=out,
-                stderr=err,
-            )
-            started = time.monotonic()
-            deadline = started + 300
-            while reader.poll() is None and time.monotonic() < deadline:
-                app.processEvents()  # Qt answers UI Automation on this thread
-                time.sleep(0.01)
-            if reader.poll() is None:
-                reader.kill()
-            reader.wait()
-        stdout = out_path.read_bytes().decode("utf-8", "replace").lstrip("\ufeff")
-        stderr = err_path.read_bytes().decode("utf-8", "replace")
+    reader = subprocess.Popen(  # noqa: S603 - fixed local command
+        [
+            str(powershell),
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(DUMP),
+            "-ProcessId",
+            str(os.getpid()),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    deadline = time.monotonic() + 90
+    while reader.poll() is None and time.monotonic() < deadline:
+        app.processEvents()  # Qt answers UI Automation on this thread
+        time.sleep(0.01)
+    if reader.poll() is None:
+        reader.kill()
+    stdout, stderr = reader.communicate()
     try:
-        tree: object = json.loads(stdout) if stdout.strip() else []
+        dump: dict[str, object] = json.loads(stdout) if stdout.strip() else {}
     except json.JSONDecodeError:
-        tree = []
+        dump = {}
+    after = {
+        "page": window.current_page,
+        "reduce_motion": window.settings_page.motion.value,
+        "saved": [prefs.reduce_motion for prefs in backend.saves],
+    }
     for widget in shown:
         widget.close()
     app.processEvents()
@@ -146,11 +149,11 @@ def main() -> None:
         json.dumps(
             {
                 "qt": qt,
-                "uia": tree,
+                "uia": dump.get("elements", []),
+                "selected": dump.get("selected", []),
+                "after": after,
                 "reader_exit": reader.returncode,
-                "reader_seconds": round(time.monotonic() - started, 1),
-                "reader_stderr": stderr[-3000:],
-                "reader_stdout": stdout[:3000] if not tree else "",
+                "reader_stderr": stderr[-2000:],
             }
         )
     )

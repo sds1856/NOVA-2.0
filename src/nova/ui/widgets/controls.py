@@ -134,9 +134,16 @@ class SegmentedControl(QWidget):
             self.group.addButton(segment)
             self.segments[value] = segment
             row.addWidget(segment)
-            segment.clicked.connect(lambda _checked=False, v=value: self.changed.emit(v))
+            # Checked by a click, Space, an arrow key or a screen reader's "select" (Qt's
+            # Toggle action, which does not click): each is a user change.
+            segment.toggled.connect(lambda checked, v=value: self._on_toggled(v, checked))
             segment.installEventFilter(self)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self._showing = False
+
+    def _on_toggled(self, value: str, checked: bool) -> None:
+        if checked and not self._showing:
+            self.changed.emit(value)
 
     @property
     def value(self) -> str:
@@ -147,7 +154,11 @@ class SegmentedControl(QWidget):
         """Show ``value`` (no ``changed`` signal)."""
         segment = self.segments[value]
         if not segment.isChecked():
-            segment.setChecked(True)
+            self._showing = True
+            try:
+                segment.setChecked(True)
+            finally:
+                self._showing = False
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt API
         key = event.key()
@@ -184,12 +195,22 @@ class ToggleSwitch(_FocusAware):
         super().__init__(parent)
         self.setAccessibleName(name)
         self.setFixedSize(SWITCH_SIZE)
-        self.clicked.connect(self.toggled_by_user)
+        self._showing = False
+        # A click, Space or a screen reader's Toggle action (which does not click).
+        self.toggled.connect(self._on_toggled)
+
+    def _on_toggled(self, checked: bool) -> None:
+        if not self._showing:
+            self.toggled_by_user.emit(checked)
 
     def set_value(self, value: bool) -> None:
         """Show ``value`` (no ``toggled_by_user`` signal)."""
         if self.isChecked() != value:
-            self.setChecked(value)
+            self._showing = True
+            try:
+                self.setChecked(value)
+            finally:
+                self._showing = False
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)

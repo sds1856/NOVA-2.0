@@ -1,10 +1,12 @@
 ﻿# Reads the UI Automation tree of every top-level window of one process, the way a
 # screen reader such as Narrator sees it, and prints it as JSON (one element per entry).
 # Windows PowerShell 5.1 or later on Windows; uses .NET's UIAutomationClient.
+# Then, like a screen reader's "select", calls SelectionItem.Select on each control named
+# in -Select (in order) and reports whether that worked. The tree is read first.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File uia_dump.ps1 -ProcessId <pid>
-param([Parameter(Mandatory = $true)][int]$ProcessId, [int]$MaxElements = 3000)
+#        [-Select 'Reduce motion: On|Memory']   (names separated by |)
+param([Parameter(Mandatory = $true)][int]$ProcessId, [int]$MaxElements = 3000, [string]$Select = '')
 $ErrorActionPreference = 'Stop'
-trap { [Console]::Error.WriteLine("uia_dump failed: $($_.Exception.GetType().FullName): $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"); exit 1 }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]
@@ -51,4 +53,22 @@ function Read-Element($element, [int]$depth, [string]$window) {
 }
 
 foreach ($w in $windows) { Read-Element $w 0 $w.Current.Name }
-ConvertTo-Json -InputObject @($out) -Depth 3 -Compress
+
+$selections = New-Object System.Collections.ArrayList
+foreach ($name in @($Select -split '\|' | Where-Object { $_ })) {
+    $result = 'not found'
+    $named = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)
+    foreach ($w in $windows) {
+        $target = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $named)
+        if ($target -eq $null) { continue }
+        try {
+            $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            $result = 'selected'
+        } catch {
+            $result = 'failed: ' + $_.Exception.Message
+        }
+        break
+    }
+    [void]$selections.Add([ordered]@{ name = $name; result = $result })
+}
+ConvertTo-Json -InputObject ([ordered]@{ elements = @($out); selected = @($selections) }) -Depth 4 -Compress
