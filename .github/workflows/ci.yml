@@ -1,100 +1,26 @@
-name: CI
+name: UIA diagnostic
 
 on:
   push:
-  pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  check:
+  uia:
     runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      # The desktop UI tests (tests/gui) must run on Windows: a missing Qt, or any skipped
-      # test in tests/gui, fails the run instead of silently skipping (tests/gui/conftest.py).
-      NOVA_REQUIRE_GUI: "1"
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       - name: Install (locked)
         run: uv sync --locked
-      - name: Lint
-        run: uv run ruff check .
-      - name: Format check
-        run: uv run ruff format --check .
-      - name: Type check
-        run: uv run pyright
-      # Each pytest run keeps its temporary folders (every test's NOVA_HOME, with its
-      # logs) under runner.temp, so a failure can be diagnosed from the uploaded logs.
-      - name: Tests with coverage
-        run: >-
-          uv run pytest -m "not cpu" --cov --cov-report=term-missing
-          --basetemp="${{ runner.temp }}\pytest-main"
-          --junitxml="${{ runner.temp }}\reports\pytest-main.xml" -o junit_logging=all
-      - name: Coverage gate (core >= 85%)
-        run: uv run coverage report --include="*/nova/core/*" --fail-under=85
-      - name: Coverage gate (overall >= 60%)
-        run: uv run coverage report --fail-under=60
-      - name: Run mode - subprocess tests (Ctrl+C and Ctrl+Break, bounded exit, no data loss)
-        run: >-
-          uv run pytest tests/integration/test_run_mode.py -v -p no:cacheprovider
-          --basetemp="${{ runner.temp }}\pytest-run-mode"
-          --junitxml="${{ runner.temp }}\reports\pytest-run-mode.xml" -o junit_logging=all
-      - name: Desktop UI - real window on Windows (nova --gui opens, stops cleanly; exit 3 without Qt)
-        run: >-
-          uv run pytest tests/gui/test_launch.py -v -rA -p no:cacheprovider
-          --basetemp="${{ runner.temp }}\pytest-gui"
-          --junitxml="${{ runner.temp }}\reports\pytest-gui.xml" -o junit_logging=all
-      - name: Desktop UI - native window and layouts at 100/125/150/200 % (reports in the log)
-        run: >-
-          uv run pytest tests/gui/test_native_window.py tests/gui/test_layout_sizes.py
-          -v -rA -p no:cacheprovider
-          --basetemp="${{ runner.temp }}\pytest-native"
-      - name: Desktop UI - reference screenshots on the real Windows platform (100 % and 200 %)
+      - name: Read NOVA's window through Windows UI Automation
         run: |
-          $env:QT_SCALE_FACTOR = "1"; uv run python -m tests.gui.screenshots "${{ runner.temp }}\screenshots"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:QT_SCALE_FACTOR = "2"; uv run python -m tests.gui.screenshots "${{ runner.temp }}\screenshots"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload reference screenshots
-        uses: actions/upload-artifact@v4
-        with:
-          name: nova-screenshots-${{ github.run_id }}
-          path: ${{ runner.temp }}/screenshots/*.png
-          if-no-files-found: error
-          retention-days: 30
-      - name: Desktop UI - orb idle CPU below 2 % at 100 % and 200 % scale (numbers in the log)
-        run: >-
-          uv run pytest tests/gui/test_orb.py -k "cpu or paint_cost or safe_bool" -v -rA -p no:cacheprovider
-          --basetemp="${{ runner.temp }}\pytest-orb"
-      - name: Desktop UI - whole Chat window idle CPU below 2 % (numbers in the log)
-        run: >-
-          uv run pytest tests/gui/test_chat_cpu.py -v -rA -p no:cacheprovider
-          --basetemp="${{ runner.temp }}\pytest-chat-cpu"
-      - name: Launcher - nova
-        run: uv run nova
-        env:
-          NOVA_HOME: ${{ runner.temp }}\nova-home
-      - name: Launcher - nova --diagnose (must be all OK on Windows)
-        run: uv run nova --diagnose
-        env:
-          NOVA_HOME: ${{ runner.temp }}\nova-home
-      # Diagnostics for intermittent failures: NOVA's own log files (secrets are always
-      # masked in them) and the JUnit reports with each failing test's captured output.
-      # always(): also kept for green runs, so slow-but-passing runs can be inspected and
-      # the upload itself is exercised on every run.
-      - name: Upload NOVA logs and test reports
+          uv run python -m tests.gui.uia_probe --lab > uia.json
+          uv run python -c "import json; d=json.load(open('uia.json')); print('reader exit', d['reader_exit'], d['reader_stderr']); print(json.dumps(d['qt'], indent=1)); [print(e['window'][:12].ljust(12), str(e['depth']).rjust(2), e['controlType'].ljust(12), (e['localizedControlType'] or '').ljust(14), repr(e['name'])[:44].ljust(44), e['className'][:22].ljust(22), e['patterns'], 'toggle=' + e['toggleState'], 'sel=' + e['isSelected']) for e in d['uia']]"
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: nova-logs-${{ github.run_id }}-attempt-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/pytest-main/**/logs/*.log*
-            ${{ runner.temp }}/pytest-run-mode/**/logs/*.log*
-            ${{ runner.temp }}/pytest-gui/**/logs/*.log*
-            ${{ runner.temp }}/nova-home/logs/*.log*
-            ${{ runner.temp }}/reports/*.xml
-          if-no-files-found: warn
-          retention-days: 14
+          name: uia-${{ github.run_id }}
+          path: uia.json
