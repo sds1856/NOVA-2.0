@@ -3,12 +3,20 @@
 Full width shows icon and label; compact (narrow windows) shows icons only, with the
 label as tooltip and accessible name. The current page is marked by a crimson bar and
 text, not by colour alone.
+
+Screen readers get each page button as a page tab with a selected state ("Chat, tab
+item, selected"), not as a check box: Qt would report a checkable button as a check box,
+so :class:`NavButtonAccessible` gives the right role.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleActionInterface,
+    QAccessibleInterface,
+    QAccessibleStateChangeEvent,
     QColor,
     QEnterEvent,
     QFocusEvent,
@@ -19,6 +27,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAccessibleWidget,
     QButtonGroup,
     QHBoxLayout,
     QLabel,
@@ -60,6 +69,13 @@ class NavButton(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # clicks do not move focus
         self.setFixedHeight(NAV_HEIGHT)
         self.set_compact(False)
+        self.toggled.connect(self._selection_changed)
+
+    def _selection_changed(self, _checked: bool) -> None:
+        # Screen readers follow a page tab's "selected" state (see NavButtonAccessible).
+        changed = QAccessible.State()
+        changed.selected = True
+        QAccessible.updateAccessibility(QAccessibleStateChangeEvent(self, changed))
 
     @property
     def compact(self) -> bool:
@@ -158,6 +174,38 @@ class NavButton(QAbstractButton):
                 )
         finally:
             painter.end()
+
+
+class NavButtonAccessible(QAccessibleWidget):
+    """What a screen reader gets for a :class:`NavButton`: a page tab, selected when its
+    page is shown, that opens its page when pressed or selected (UI Automation's
+    SelectionItem.Select presses a page tab that is not selected)."""
+
+    def __init__(self, button: NavButton) -> None:
+        super().__init__(button, QAccessible.Role.PageTab)
+        self._button = button
+
+    def state(self) -> QAccessible.State:
+        state = super().state()
+        state.selectable = True
+        state.selected = self._button.isChecked()
+        return state
+
+    def actionNames(self) -> list[str]:  # noqa: N802 - Qt API
+        return [QAccessibleActionInterface.pressAction(), *super().actionNames()]
+
+    def doAction(self, actionName: str) -> None:  # noqa: N802, N803 - Qt API
+        if actionName == QAccessibleActionInterface.pressAction():
+            self._button.click()
+        else:
+            super().doAction(actionName)
+
+
+def _accessible_for(key: str, obj: QObject) -> QAccessibleInterface | None:
+    return NavButtonAccessible(obj) if isinstance(obj, NavButton) else None
+
+
+QAccessible.installFactory(_accessible_for)  # once, when this module is first imported
 
 
 class Sidebar(QWidget):

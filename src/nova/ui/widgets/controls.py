@@ -1,21 +1,23 @@
 """Settings controls: a segmented choice, a toggle switch and an availability badge.
 
-Both controls are real checkable buttons, so screen readers announce them as buttons
-with a checked state, Space toggles them and focus moves with Tab. Focus rings show for
-keyboard focus only.
+Both controls are real checkable buttons, so Space toggles them and focus moves with Tab.
+A segment is a radio button (screen readers say "radio button, selected", one choice of
+several); the switch is announced with its on/off state. Focus rings show for keyboard
+focus only.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFocusEvent, QKeyEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
     QHBoxLayout,
     QLabel,
+    QRadioButton,
     QSizePolicy,
     QWidget,
 )
@@ -45,9 +47,15 @@ class _FocusAware(QAbstractButton):
         super().focusOutEvent(event)
 
 
-class Segment(_FocusAware):
+class Segment(QRadioButton):
+    """One choice of a :class:`SegmentedControl`. A radio button, so Qt reports the
+    RadioButton role with the checked state: the choices are mutually exclusive."""
+
     def __init__(self, value: str, text: str, group_name: str, parent: QWidget | None = None):
         super().__init__(parent)
+        self.keyboard_focused = False
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.value = value
         self.setText(text)
         self.setAccessibleName(f"{group_name}: {text}")
@@ -57,6 +65,20 @@ class Segment(_FocusAware):
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         width = self.fontMetrics().horizontalAdvance(self.text()) + 36
         return QSize(max(width, 76), SEGMENT_HEIGHT)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        return self.sizeHint()
+
+    def hitButton(self, pos: QPoint) -> bool:  # noqa: N802 - Qt API
+        return self.rect().contains(pos)  # the whole segment, not a radio indicator
+
+    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802 - Qt API
+        self.keyboard_focused = is_keyboard_focus(event)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802 - Qt API
+        self.keyboard_focused = False
+        super().focusOutEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)

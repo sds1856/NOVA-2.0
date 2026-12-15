@@ -20,8 +20,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QObject, Qt
-from PySide6.QtGui import QAccessible, QAccessibleEvent, QAccessibleInterface
+from PySide6.QtCore import QCoreApplication, QObject, QPoint, Qt
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleActionInterface,
+    QAccessibleEvent,
+    QAccessibleInterface,
+    QAccessibleStateChangeEvent,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -31,6 +37,7 @@ from nova.ui import platform
 from nova.ui.main_window import MainWindow
 from nova.ui.viewmodels.chat import SYSTEM_NOTICE, VOICE_NOTICE
 from nova.ui.viewmodels.layout import PAGES
+from nova.ui.widgets.sidebar import NavButton
 from tests.gui.fakes import FakeBackend
 from tests.gui.test_chat import send
 from tests.gui.test_settings import real_backend, start
@@ -167,7 +174,11 @@ def test_every_page_button_has_its_name_description_and_selected_state(
             node = iface(window.sidebar.buttons[other.key])
             assert node.text(NAME) == other.title
             assert other.shortcut in node.text(DESCRIPTION)
-            assert node.state().checked == (other.key == page.key), (page.key, other.key)
+            # A page tab, selected only for the page shown; never a check box.
+            assert node.role() == QAccessible.Role.PageTab, other.key
+            assert node.state().selectable
+            assert node.state().selected == (other.key == page.key), (page.key, other.key)
+            assert not node.state().checkable
             # Only the current page is a Tab stop; the arrow keys reach the others.
             assert node.state().focusable == (other.key == page.key)
         assert page.shortcut == f"Ctrl+{number}"
@@ -243,8 +254,11 @@ def test_reduce_motion_is_saved_announced_and_restored_after_a_restart(
         assert [s.text for s in said] == ["Saved."]
         assert said[0].politeness == POLITE
         assert first.storage.get_setting("ui:reduce_motion") == "on"  # really in NOVA's DB
-        assert iface(page.motion.segments["on"]).state().checked
-        assert not iface(page.motion.segments["system"]).state().checked
+        for value, segment in page.motion.segments.items():
+            node = iface(segment)
+            # One choice of several: radio buttons, never check boxes.
+            assert node.role() == QAccessible.Role.RadioButton, value
+            assert node.state().checked == (value == "on"), value
         assert win.chat_page.orb.machine.reduced_motion
         win.close()
     finally:
@@ -333,3 +347,61 @@ def services(nova_home: Path) -> Iterator[app.CoreServices]:
     core = start()
     yield core
     core.close()
+
+
+# ---------------------------------------------------------------- roles in action
+
+
+def test_pressing_a_page_tab_through_the_accessibility_layer_opens_its_page(
+    window: MainWindow, said: list[Said]
+) -> None:
+    changes: list[tuple[str, bool]] = []
+    original = QAccessible.updateAccessibility
+
+    def record(event: QAccessibleEvent) -> None:
+        if isinstance(event, QAccessibleStateChangeEvent) and event.changedStates().selected:
+            button = event.object()
+            assert isinstance(button, NavButton)
+            changes.append((button.page.key, button.isChecked()))
+        original(event)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(QAccessible, "updateAccessibility", staticmethod(record))
+        node = iface(window.sidebar.buttons["memory"])
+        actions = node.actionInterface()  # what UI Automation asks for, through C++
+        assert actions is not None
+        assert QAccessibleActionInterface.pressAction() in actions.actionNames()
+        actions.doAction(QAccessibleActionInterface.pressAction())  # Narrator's "select"
+        QApplication.processEvents()
+    assert window.current_page == "memory"
+    assert node.state().selected
+    assert not iface(window.sidebar.buttons["chat"]).state().selected
+    # Screen readers are told which tab lost and which gained the selection.
+    assert ("memory", True) in changes
+    assert ("chat", False) in changes
+
+
+def test_the_reduce_motion_radio_buttons_are_chosen_with_space_and_arrows(
+    qapp: QApplication, said: list[Said]
+) -> None:
+    first = start()
+    try:
+        win = make_window(real_backend(first), height=980)
+        try:
+            win.show_page("settings")
+            segments = win.settings_page.motion.segments
+            segments["system"].setFocus(Qt.FocusReason.TabFocusReason)
+            QTest.keyClick(segments["system"], Qt.Key.Key_Right)
+            QApplication.processEvents()
+            assert segments["on"].isChecked()
+            assert segments["on"].hasFocus()
+            assert first.storage.get_setting("ui:reduce_motion") == "on"
+            QTest.mouseClick(segments["off"], Qt.MouseButton.LeftButton, pos=QPoint(3, 3))
+            QApplication.processEvents()  # a click on the edge still counts
+            assert segments["off"].isChecked()
+            assert first.storage.get_setting("ui:reduce_motion") == "off"
+            assert [s.text for s in said] == ["Saved.", "Saved."]
+        finally:
+            win.close()
+    finally:
+        first.close()
