@@ -18,7 +18,7 @@ jobs:
       - name: Read NOVA's window through Windows UI Automation
         run: |
           uv run python -m tests.gui.uia_probe --lab > uia.json
-          uv run python -c "import json; d=json.load(open('uia.json')); print('reader exit', d['reader_exit'], d['reader_stderr']); print(json.dumps(d['qt'], indent=1)); [print(e['window'][:12].ljust(12), str(e['depth']).rjust(2), e['controlType'].ljust(12), (e['localizedControlType'] or '').ljust(14), repr(e['name'])[:44].ljust(44), e['className'][:22].ljust(22), e['patterns'], 'toggle=' + e['toggleState'], 'sel=' + e['isSelected']) for e in d['uia']]"
+          uv run python -c "import json; d=json.load(open('uia.json')); print('reader exit', d['reader_exit'], d['reader_stderr'], d.get('reader_stdout')); print(json.dumps(d['qt'], indent=1)); [print(e['window'][:12].ljust(12), str(e['depth']).rjust(2), e['controlType'].ljust(12), (e['localizedControlType'] or '').ljust(14), repr(e['name'])[:44].ljust(44), e['className'][:22].ljust(22), e['patterns'], 'toggle=' + e['toggleState'], 'sel=' + e['isSelected']) for e in d['uia']]"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -142,7 +142,8 @@ def main() -> None:
                 "qt": qt,
                 "uia": tree,
                 "reader_exit": reader.returncode,
-                "reader_stderr": stderr[-2000:],
+                "reader_stderr": stderr[-3000:],
+                "reader_stdout": stdout[:3000] if not tree else "",
             }
         )
     )

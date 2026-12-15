@@ -4,6 +4,7 @@
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File uia_dump.ps1 -ProcessId <pid>
 param([Parameter(Mandatory = $true)][int]$ProcessId, [int]$MaxElements = 3000)
 $ErrorActionPreference = 'Stop'
+trap { [Console]::Error.WriteLine("uia_dump failed: $($_.Exception.GetType().FullName): $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"); exit 1 }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]
