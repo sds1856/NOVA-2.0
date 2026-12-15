@@ -63,7 +63,7 @@ sign-out is not needed):
 
 | # | Step | Expected |
 |---|---|---|
-| 5.1 | Tab through every page. | Each item is read with a meaningful name (for example "Message, edit", "Reduce motion: System, radio button, selected", "Memory" with its notice). The sidebar pages are read as tab items, the current one as selected (for example "Chat, tab item, selected"), never as check boxes. Nothing is read as an unlabelled button. |
+| 5.1 | Tab through every page. | Each item is read with a meaningful name (for example "Message, edit", "Reduce motion: System, radio button, selected", "Memory" with its notice). The sidebar pages are read as radio buttons, the current one as selected (for example "Settings, radio button, selected"), never as check boxes. Only the tray switch is a check box ("Tray icon, check box, checked"). Restart NOVA after updating: a NOVA started before the update keeps the old controls. Nothing is read as an unlabelled button. |
 | 5.2 | Send the first message of a conversation. | Narrator reads NOVA's notice that AI functionality arrives in M5 (once per conversation, not after every message). |
 | 5.3 | Click the microphone button. | Narrator reads "Voice input arrives in a later milestone." No microphone is used (Windows' microphone indicator never appears). |
 | 5.4 | Change Reduce motion in Settings. | Narrator says "Saved." |
@@ -113,13 +113,19 @@ sign-out is not needed):
   screen-reader announcements (`tests/gui/test_accessibility.py`).
 - What Qt hands a screen reader, read through Qt's accessibility layer: the voice
   notice is announced politely with the first message only and again in a new
-  conversation; the Chat, Memory, Skills and Settings buttons are page tabs with their
-  name, shortcut and selected state, also in the icon-only sidebar; the microphone
+  conversation; the Chat, Memory, Skills and Settings buttons are radio buttons with
+  their name, shortcut and selected state, also in the icon-only sidebar; the microphone
   button only announces its notice and never asks for a microphone or loads an audio
   library; the Reduce motion choices are radio buttons, and a choice is saved to the
   database, announced "Saved." and restored after a restart, and a failed save is
   announced assertively; configuration values are read-only text; no secret appears anywhere in the accessibility tree
   (`tests/gui/test_screen_reader.py`). Narrator's own speech is still steps 5.1 to 5.6.
+- What Windows UI Automation (the API Narrator uses) really receives, read from a real
+  window with .NET's UI Automation client: the Reduce motion choices and the page
+  buttons are radio buttons with the right one selected, the tray switch is the only
+  check box, and selecting a choice or a page through UI Automation saves it or opens it
+  like a click (`tests/gui/test_uia_tree.py`; run `uv run python -m tests.gui.uia_probe`
+  to print the tree on any Windows PC).
 - The orb follows the real backend through Starting, Idle, Degraded, Error and
   Shutting down, with the matching description and tooltip
   (`tests/gui/test_orb_real_status.py`).

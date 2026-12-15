@@ -26,7 +26,6 @@ from PySide6.QtGui import (
     QAccessibleActionInterface,
     QAccessibleEvent,
     QAccessibleInterface,
-    QAccessibleStateChangeEvent,
 )
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -35,9 +34,9 @@ from nova import app
 from nova.core.redaction import REDACTOR
 from nova.ui import platform
 from nova.ui.main_window import MainWindow
+from nova.ui.tray import Tray
 from nova.ui.viewmodels.chat import SYSTEM_NOTICE, VOICE_NOTICE
 from nova.ui.viewmodels.layout import PAGES
-from nova.ui.widgets.sidebar import NavButton
 from tests.gui.fakes import FakeBackend
 from tests.gui.test_chat import send
 from tests.gui.test_settings import real_backend, start
@@ -174,11 +173,10 @@ def test_every_page_button_has_its_name_description_and_selected_state(
             node = iface(window.sidebar.buttons[other.key])
             assert node.text(NAME) == other.title
             assert other.shortcut in node.text(DESCRIPTION)
-            # A page tab, selected only for the page shown; never a check box.
-            assert node.role() == QAccessible.Role.PageTab, other.key
-            assert node.state().selectable
-            assert node.state().selected == (other.key == page.key), (page.key, other.key)
-            assert not node.state().checkable
+            # One page of four: a radio button, checked (UIA "selected") only for the
+            # page shown; never a check box.
+            assert node.role() == QAccessible.Role.RadioButton, other.key
+            assert node.state().checked == (other.key == page.key), (page.key, other.key)
             # Only the current page is a Tab stop; the arrow keys reach the others.
             assert node.state().focusable == (other.key == page.key)
         assert page.shortcut == f"Ctrl+{number}"
@@ -352,33 +350,70 @@ def services(nova_home: Path) -> Iterator[app.CoreServices]:
 # ---------------------------------------------------------------- roles in action
 
 
-def test_pressing_a_page_tab_through_the_accessibility_layer_opens_its_page(
-    window: MainWindow, said: list[Said]
-) -> None:
-    changes: list[tuple[str, bool]] = []
-    original = QAccessible.updateAccessibility
-
-    def record(event: QAccessibleEvent) -> None:
-        if isinstance(event, QAccessibleStateChangeEvent) and event.changedStates().selected:
-            button = event.object()
-            assert isinstance(button, NavButton)
-            changes.append((button.page.key, button.isChecked()))
-        original(event)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(QAccessible, "updateAccessibility", staticmethod(record))
-        node = iface(window.sidebar.buttons["memory"])
-        actions = node.actionInterface()  # what UI Automation asks for, through C++
-        assert actions is not None
-        assert QAccessibleActionInterface.pressAction() in actions.actionNames()
-        actions.doAction(QAccessibleActionInterface.pressAction())  # Narrator's "select"
-        QApplication.processEvents()
+def test_selecting_a_page_through_the_accessibility_layer_opens_it(window: MainWindow) -> None:
+    node = iface(window.sidebar.buttons["memory"])
+    actions = node.actionInterface()
+    assert actions is not None
+    # UI Automation's SelectionItem.Select and Toggle.Toggle on a radio button run its
+    # Toggle action, which does not click: the page must open all the same.
+    assert QAccessibleActionInterface.toggleAction() in actions.actionNames()
+    actions.doAction(QAccessibleActionInterface.toggleAction())
+    QApplication.processEvents()
     assert window.current_page == "memory"
-    assert node.state().selected
-    assert not iface(window.sidebar.buttons["chat"]).state().selected
-    # Screen readers are told which tab lost and which gained the selection.
-    assert ("memory", True) in changes
-    assert ("chat", False) in changes
+    assert node.state().checked
+    assert not iface(window.sidebar.buttons["chat"]).state().checked
+
+
+def test_choosing_reduce_motion_through_the_accessibility_layer_saves_it(
+    qapp: QApplication, said: list[Said]
+) -> None:
+    first = start()
+    try:
+        win = make_window(real_backend(first), height=980)
+        try:
+            win.show_page("settings")
+            node = iface(win.settings_page.motion.segments["off"])
+            actions = node.actionInterface()
+            assert actions is not None
+            actions.doAction(QAccessibleActionInterface.toggleAction())  # Narrator's select
+            QApplication.processEvents()
+            assert node.state().checked
+            assert first.storage.get_setting("ui:reduce_motion") == "off"
+            assert [s.text for s in said] == ["Saved."]
+        finally:
+            win.close()
+    finally:
+        first.close()
+
+
+@pytest.fixture
+def tray_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Tray, "available", staticmethod(lambda: True))
+
+
+@pytest.mark.usefixtures("tray_available")
+def test_the_tray_switch_through_the_accessibility_layer_is_a_user_change(
+    qapp: QApplication, said: list[Said]
+) -> None:
+    first = start()
+    try:
+        win = make_window(real_backend(first), height=980)
+        try:
+            win.show_page("settings")
+            switch = win.settings_page.tray
+            before = switch.isChecked()
+            node = iface(switch)
+            assert node.role() == QAccessible.Role.CheckBox  # an on/off switch
+            actions = node.actionInterface()
+            assert actions is not None
+            actions.doAction(QAccessibleActionInterface.toggleAction())
+            QApplication.processEvents()
+            assert switch.isChecked() != before
+            assert [s.text for s in said] == ["Saved."]
+        finally:
+            win.close()
+    finally:
+        first.close()
 
 
 def test_the_reduce_motion_radio_buttons_are_chosen_with_space_and_arrows(
@@ -405,3 +440,21 @@ def test_the_reduce_motion_radio_buttons_are_chosen_with_space_and_arrows(
             win.close()
     finally:
         first.close()
+
+
+def test_showing_a_value_is_not_a_user_change(window: MainWindow) -> None:
+    # Only a person (click, key or screen reader) chooses; NOVA showing a page or a saved
+    # value must not look like a choice.
+    page = window.settings_page
+    changes: list[object] = []
+    page.motion.changed.connect(changes.append)
+    page.tray.toggled_by_user.connect(changes.append)
+    window.sidebar.page_selected.connect(changes.append)
+    page.motion.set_value("off")
+    page.motion.set_value("on")
+    page.tray.set_value(not page.tray.isChecked())
+    window.sidebar.select("skills")
+    window.sidebar.select("chat")
+    QApplication.processEvents()
+    assert changes == []
+    assert page.motion.value == "on"

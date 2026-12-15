@@ -589,8 +589,8 @@ try {
     }
 
     Invoke-Step 'S12b' 'Manual counterparts' 'Screen-reader layer (notice once, page names, microphone, Saved, read-only config, no secrets) and orb states from the real backend' `
-        'uv run --no-sync pytest tests/gui/test_screen_reader.py tests/gui/test_orb_real_status.py tests/gui/test_cpu_report.py -v' {
-        uv run --no-sync pytest tests/gui/test_screen_reader.py tests/gui/test_orb_real_status.py tests/gui/test_cpu_report.py -v @Pt --basetemp="$Run\pytest\counterparts" --junitxml="$Reports\counterparts.xml"
+        'uv run --no-sync pytest tests/gui/test_screen_reader.py tests/gui/test_uia_tree.py tests/gui/test_orb_real_status.py tests/gui/test_cpu_report.py -v' {
+        uv run --no-sync pytest tests/gui/test_screen_reader.py tests/gui/test_uia_tree.py tests/gui/test_orb_real_status.py tests/gui/test_cpu_report.py -v @Pt --basetemp="$Run\pytest\counterparts" --junitxml="$Reports\counterparts.xml"
     }
 
     # ------------------------------------------------------------ CLI on an isolated NOVA_HOME

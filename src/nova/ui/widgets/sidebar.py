@@ -4,19 +4,17 @@ Full width shows icon and label; compact (narrow windows) shows icons only, with
 label as tooltip and accessible name. The current page is marked by a crimson bar and
 text, not by colour alone.
 
-Screen readers get each page button as a page tab with a selected state ("Chat, tab
-item, selected"), not as a check box: Qt would report a checkable button as a check box,
-so :class:`NavButtonAccessible` gives the right role.
+Each page button is a radio button (one page of four is shown), so Qt itself reports
+the RadioButton role and the selected state to Windows UI Automation: Narrator says
+"Chat, radio button, selected". A plain checkable button would be read as a check box.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, Signal
+from functools import partial
+
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
-    QAccessible,
-    QAccessibleActionInterface,
-    QAccessibleInterface,
-    QAccessibleStateChangeEvent,
     QColor,
     QEnterEvent,
     QFocusEvent,
@@ -26,11 +24,10 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton,
-    QAccessibleWidget,
     QButtonGroup,
     QHBoxLayout,
     QLabel,
+    QRadioButton,
     QVBoxLayout,
     QWidget,
 )
@@ -54,7 +51,7 @@ NAV_KEYS = frozenset(
 ICON_SIZE = 20
 
 
-class NavButton(QAbstractButton):
+class NavButton(QRadioButton):
     def __init__(self, page: Page, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.page = page
@@ -69,13 +66,6 @@ class NavButton(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # clicks do not move focus
         self.setFixedHeight(NAV_HEIGHT)
         self.set_compact(False)
-        self.toggled.connect(self._selection_changed)
-
-    def _selection_changed(self, _checked: bool) -> None:
-        # Screen readers follow a page tab's "selected" state (see NavButtonAccessible).
-        changed = QAccessible.State()
-        changed.selected = True
-        QAccessible.updateAccessibility(QAccessibleStateChangeEvent(self, changed))
 
     @property
     def compact(self) -> bool:
@@ -88,6 +78,12 @@ class NavButton(QAbstractButton):
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         return QSize(NAV_HEIGHT if self._compact else SIDEBAR_FULL_WIDTH - 24, NAV_HEIGHT)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        return self.sizeHint()
+
+    def hitButton(self, pos: QPoint) -> bool:  # noqa: N802 - Qt API
+        return self.rect().contains(pos)  # the whole button, not a radio indicator
 
     def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802 - Qt API
         self.keyboard_focused = is_keyboard_focus(event)
@@ -176,38 +172,6 @@ class NavButton(QAbstractButton):
             painter.end()
 
 
-class NavButtonAccessible(QAccessibleWidget):
-    """What a screen reader gets for a :class:`NavButton`: a page tab, selected when its
-    page is shown, that opens its page when pressed or selected (UI Automation's
-    SelectionItem.Select presses a page tab that is not selected)."""
-
-    def __init__(self, button: NavButton) -> None:
-        super().__init__(button, QAccessible.Role.PageTab)
-        self._button = button
-
-    def state(self) -> QAccessible.State:
-        state = super().state()
-        state.selectable = True
-        state.selected = self._button.isChecked()
-        return state
-
-    def actionNames(self) -> list[str]:  # noqa: N802 - Qt API
-        return [QAccessibleActionInterface.pressAction(), *super().actionNames()]
-
-    def doAction(self, actionName: str) -> None:  # noqa: N802, N803 - Qt API
-        if actionName == QAccessibleActionInterface.pressAction():
-            self._button.click()
-        else:
-            super().doAction(actionName)
-
-
-def _accessible_for(key: str, obj: QObject) -> QAccessibleInterface | None:
-    return NavButtonAccessible(obj) if isinstance(obj, NavButton) else None
-
-
-QAccessible.installFactory(_accessible_for)  # once, when this module is first imported
-
-
 class Sidebar(QWidget):
     page_selected = Signal(str)
 
@@ -243,7 +207,9 @@ class Sidebar(QWidget):
             button = NavButton(page, self)
             self.group.addButton(button)
             self.buttons[page.key] = button
-            button.clicked.connect(lambda _=False, key=page.key: self.page_selected.emit(key))
+            # Checked by a click, Space or a screen reader's "select" (Qt's Toggle action,
+            # which does not click): each opens the page.
+            button.toggled.connect(partial(self._on_toggled, page.key))
             layout.addWidget(button)
         layout.addStretch(1)
 
@@ -252,6 +218,11 @@ class Sidebar(QWidget):
         self.version.setAccessibleName("Version")
         layout.addWidget(self.version)
         self._compact = False
+        self._selecting = False
+
+    def _on_toggled(self, key: str, checked: bool) -> None:
+        if checked and not self._selecting:
+            self.page_selected.emit(key)
 
     @property
     def compact(self) -> bool:
@@ -268,10 +239,15 @@ class Sidebar(QWidget):
         """Mark ``key`` as the current page. Only its button is in the Tab order (a
         "roving" tab stop): Tab enters the sidebar on the current page, the arrow keys
         move between pages."""
-        for page_key, button in self.buttons.items():
-            current = page_key == key
-            button.setChecked(current)
-            button.setFocusPolicy(Qt.FocusPolicy.TabFocus if current else Qt.FocusPolicy.NoFocus)
+        self._selecting = True  # showing a page is not a new choice
+        try:
+            for page_key, button in self.buttons.items():
+                current = page_key == key
+                button.setChecked(current)
+                policy = Qt.FocusPolicy.TabFocus if current else Qt.FocusPolicy.NoFocus
+                button.setFocusPolicy(policy)
+        finally:
+            self._selecting = False
 
     def step_page(self, from_key: str, step: int | None, *, to_end: bool = False) -> None:
         """Arrow keys (``step`` -1 or +1, wrapping), Home (``step`` None) and End
