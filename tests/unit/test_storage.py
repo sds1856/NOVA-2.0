@@ -333,3 +333,52 @@ class TestWriteErrorsOnAnOpenDatabase:
         assert not db._conn.in_transaction  # pyright: ignore[reportPrivateUsage]
         assert db.get_setting("x") is None  # rolled back
         db.close()
+
+
+# ---------------------------------------------------------------- usage counters
+
+
+def test_counters_count_per_name_and_period() -> None:
+    db = Storage.in_memory()
+    try:
+        assert db.get_counter("ai.requests.a", "2026-12-16") == 0
+        assert db.increment_counter("ai.requests.a", "2026-12-16") == 1
+        assert db.increment_counter("ai.requests.a", "2026-12-16") == 2
+        assert db.increment_counter("ai.requests.a", "2026-12-17", by=5) == 5
+        assert db.increment_counter("ai.requests.b", "2026-12-16") == 1
+        assert db.get_counter("ai.requests.a", "2026-12-16") == 2
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(
+    ("counter", "period"),
+    [("", "p"), ("a b", "p"), ("a", "x' OR 1=1 --"), ("a" * 129, "p"), ("a", "")],
+)
+def test_counter_names_and_periods_are_checked(counter: str, period: str) -> None:
+    db = Storage.in_memory()
+    try:
+        with pytest.raises(StorageError, match="Invalid counter"):
+            db.increment_counter(counter, period)
+    finally:
+        db.close()
+
+
+def test_old_counters_are_pruned() -> None:
+    db = Storage.in_memory()
+    try:
+        db.increment_counter("ai.requests.a", "2026-12-16")
+        assert db.prune_counters("2000-01-01T00:00:00+00:00") == 0
+        assert db.prune_counters("9999-01-01T00:00:00+00:00") == 1
+        assert db.get_counter("ai.requests.a", "2026-12-16") == 0
+    finally:
+        db.close()
+
+
+def test_a_closed_database_refuses_counters_with_a_storage_error() -> None:
+    db = Storage.in_memory()
+    db.close()
+    with pytest.raises(StorageError, match="closed"):
+        db.increment_counter("ai.requests.a", "2026-12-16")
+    with pytest.raises(StorageError, match="closed"):
+        db.get_counter("ai.requests.a", "2026-12-16")

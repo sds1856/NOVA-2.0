@@ -2,7 +2,7 @@
 
 The schema version lives in SQLite's built-in ``PRAGMA user_version``. Migrations are
 append-only: a released migration is never edited; later milestones add new ones
-(chat history in M7, quota counters in M5, memory in a later phase).
+(usage counters in M5, chat history in M7, memory in a later phase).
 """
 
 from __future__ import annotations
@@ -52,6 +52,18 @@ MIGRATIONS: tuple[Migration, ...] = (
             ") STRICT",
         ),
         _v1_seed,
+    ),
+    Migration(
+        2,
+        "usage counters (e.g. AI requests per provider per day)",
+        (
+            # Counts only: a counter name, a period such as a date, and a number. Never
+            # message text or anything the user wrote.
+            "CREATE TABLE usage_counters ("
+            " counter TEXT NOT NULL, period TEXT NOT NULL, count INTEGER NOT NULL,"
+            " updated_at TEXT NOT NULL, PRIMARY KEY (counter, period)"
+            ") STRICT",
+        ),
     ),
 )
 

@@ -16,6 +16,9 @@ dependencies = [
     "pydantic>=2.11,<3",
     # Desktop UI (LGPL-3.0). Essentials = core Qt modules only, a smaller download than full PySide6.
     "pyside6-essentials>=6.12.1,<7",
+    # IANA time zones (Apache-2.0): Windows has none, and free AI allowances reset at a
+    # provider's local midnight.
+    "tzdata>=2025.2",
 ]
 
 [project.scripts]

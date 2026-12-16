@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 from collections.abc import Generator
@@ -347,3 +348,43 @@ class Storage:
         with self._reading() as conn:
             rows = conn.execute("SELECT secret_id FROM secret_index ORDER BY secret_id").fetchall()
         return [str(r[0]) for r in rows]
+
+    # ------------------------------------------------------------ usage counters (counts only)
+
+    def increment_counter(self, counter: str, period: str, by: int = 1) -> int:
+        """Add ``by`` to ``counter`` for ``period`` (e.g. a date) and return the new count."""
+        _check_counter_name(counter, period)
+        with self._transaction() as conn:
+            row = conn.execute(
+                "INSERT INTO usage_counters (counter, period, count, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(counter, period) DO UPDATE SET "
+                "count = count + excluded.count, updated_at = excluded.updated_at "
+                "RETURNING count",
+                (counter, period, by, utc_now()),
+            ).fetchone()
+        return int(row[0])
+
+    def get_counter(self, counter: str, period: str) -> int:
+        row = self._query_one(
+            "SELECT count FROM usage_counters WHERE counter = ? AND period = ?", (counter, period)
+        )
+        return 0 if row is None else int(row[0])
+
+    def prune_counters(self, older_than: str) -> int:
+        """Delete counters last updated before ``older_than`` (an ISO UTC timestamp)."""
+        with self._transaction() as conn:
+            return conn.execute(
+                "DELETE FROM usage_counters WHERE updated_at < ?", (older_than,)
+            ).rowcount
+
+
+_COUNTER_TEXT = re.compile(r"^[A-Za-z0-9_.:@/+-]{1,128}$")
+
+
+def _check_counter_name(counter: str, period: str) -> None:
+    for value in (counter, period):
+        if not _COUNTER_TEXT.fullmatch(value):
+            raise StorageError(
+                f"Invalid counter name or period {value[:40]!r}",
+                detail="use up to 128 letters, digits and . _ : @ / + -",
+            )

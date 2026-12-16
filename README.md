@@ -181,6 +181,7 @@ src/nova/
     errors.py         normalized provider errors and the router's policy for each
     provider.py       the AIProvider interface every backend implements
     router.py         fallback chain, circuit breaker, one retry, local-only, offline
+    quota.py          counts requests per provider per day (each provider's own midnight)
     providers/        one adapter per provider (from M6)
   modules/          features (chat; later voice, memory, vision, PC control)
     builtin.py        the explicit list of built-in modules (no plugins)
@@ -216,6 +217,7 @@ All free and open source. Licenses are taken from each installed package's metad
 | PySide6-Essentials (+ shiboken6) | Desktop UI toolkit (Qt 6) | LGPL-3.0 (or GPL-2.0/3.0) |
 | pydantic (+ pydantic-core, annotated-types, typing-inspection) | Typed, validated settings | MIT |
 | platformdirs | Windows data folder location | MIT |
+| tzdata | Time zones for free-tier reset times (Windows has none built in) | Apache-2.0 |
 | keyring (+ jaraco.classes, jaraco.functools, jaraco.context, more-itertools) | Windows Credential Manager access | MIT |
 | pywin32-ctypes *(Windows only, via keyring)* | Credential Manager API bindings | BSD-3-Clause |
 | SecretStorage, jeepney, cryptography, cffi, pycparser *(Linux only, via keyring; never used by NOVA)* | Linux keyring support | BSD-3 / MIT / Apache-2.0 or BSD-3 / MIT-0 / BSD-3 |
