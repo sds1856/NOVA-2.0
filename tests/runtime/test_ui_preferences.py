@@ -249,7 +249,16 @@ def all_config_text(view: ConfigurationView) -> str:
 def test_configuration_lists_the_core_sections(services: app.CoreServices) -> None:
     view = backend_for(services, config_file=services.paths.config_file).configuration()
     names = [s.name for s in view.sections]
-    assert names == ["ui", "privacy", "connectivity", "logging", "storage", "kernel", "modules"]
+    assert names == [
+        "ui",
+        "privacy",
+        "history",
+        "connectivity",
+        "logging",
+        "storage",
+        "kernel",
+        "modules",
+    ]
     ui = {e.key: e.value for e in view.sections[0].entries}
     assert ui == {"reduce_motion": "system", "tray_icon": "true"}
     assert view.config_file == str(services.paths.config_file)

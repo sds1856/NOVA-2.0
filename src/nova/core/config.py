@@ -52,6 +52,14 @@ class StorageSettings(_Section):
     backups_to_keep: int = Field(default=3, ge=1, le=20)
 
 
+class HistorySettings(_Section):
+    """``[history]``: the chat history kept in NOVA's local database. ``keep_days`` 0
+    keeps conversations until you delete them; otherwise older ones are deleted at
+    start-up."""
+
+    keep_days: int = Field(default=0, ge=0, le=3650)
+
+
 class ConnectivitySettings(_Section):
     enabled: bool = True
     targets: tuple[str, ...] = ()
@@ -170,6 +178,7 @@ _MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 class NovaSettings(_Section):
     logging: LoggingSettings = LoggingSettings()
     storage: StorageSettings = StorageSettings()
+    history: HistorySettings = HistorySettings()
     connectivity: ConnectivitySettings = ConnectivitySettings()
     privacy: PrivacySettings = PrivacySettings()
     kernel: KernelSettings = KernelSettings()

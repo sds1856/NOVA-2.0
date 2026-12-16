@@ -64,6 +64,18 @@ class KernelThread:
         self._thread.start()
         return self._started.wait(wait_s) and self._phase is Phase.RUNNING
 
+    def call_soon(self, callback: Callable[[], object]) -> bool:
+        """Run ``callback`` on the kernel thread's loop. Thread-safe. False when the
+        kernel is not running (the callback is not run)."""
+        loop = self._loop
+        if loop is None or loop.is_closed() or self.phase is not Phase.RUNNING:
+            return False
+        try:
+            loop.call_soon_threadsafe(callback)
+        except RuntimeError:  # the loop closed in the meantime
+            return False
+        return True
+
     def request_stop(self, reason: str) -> None:
         """Ask the kernel to shut down. Thread-safe, no logging (callable from signals)."""
         self._kernel.request_shutdown(reason)

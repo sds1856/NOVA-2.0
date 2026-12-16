@@ -21,6 +21,12 @@ log_message_content = false  # true = also log chat content (privacy risk; for d
 backup_before_migration = true  # copy the database before any schema upgrade
 backups_to_keep = 3
 
+[history]
+# Chat conversations are saved on this PC (in NOVA's database) so you can reopen them.
+# 0 keeps them until you delete them in the window; e.g. 30 deletes conversations
+# not used for 30 days, at start-up.
+keep_days = 0
+
 [connectivity]
 enabled = true
 # Hosts to test with a plain TCP connect ("host" or "host:port", default port 443).

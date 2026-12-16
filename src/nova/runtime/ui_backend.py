@@ -26,11 +26,16 @@ from nova.core.health import HealthReport
 from nova.core.kernel import Kernel
 from nova.core.redaction import REDACTOR
 from nova.core.storage import Storage
+from nova.runtime.chat_runtime import ChatRuntime
 from nova.ui.contracts import (
     REDUCE_MOTION_CHOICES,
+    ActionResult,
+    ChatListener,
+    ChatMessageView,
     ConfigEntry,
     ConfigSection,
     ConfigurationView,
+    ConversationSummary,
     Health,
     KernelStatus,
     ModuleInfo,
@@ -39,6 +44,7 @@ from nova.ui.contracts import (
     Phase,
     PreferenceSource,
     PreferenceState,
+    ProvidersView,
     SaveResult,
     ServiceStatus,
     StatusListener,
@@ -53,8 +59,9 @@ MAX_WINDOW_STATE_CHARS = 8_192
 REDUCE_MOTION_KEY = "ui:reduce_motion"
 TRAY_ICON_KEY = "ui:tray_icon"
 # The configuration sections shown read-only in the Settings page, in this order.
-CONFIG_SECTIONS = ("ui", "privacy", "connectivity", "logging", "storage", "kernel")
+CONFIG_SECTIONS = ("ui", "privacy", "history", "connectivity", "logging", "storage", "kernel")
 SAVE_FAILED = "Could not save the setting ({reason}). The previous value stays in effect."
+CHAT_UNAVAILABLE = "Chat is not available."
 INVALID_VALUE = "That is not a valid value for this setting; nothing was changed."
 
 
@@ -140,6 +147,7 @@ class CoreUiBackend:
         config_file: Path | None = None,
         config_sources: tuple[str, ...] = (),
         config_problems: tuple[str, ...] = (),
+        chat: ChatRuntime | None = None,
     ) -> None:
         self._health = health
         self._kernel = kernel
@@ -160,6 +168,7 @@ class CoreUiBackend:
         self._config_sources = config_sources
         self._config_problems = config_problems
         self._preferences = self._load_preferences()
+        self._chat = chat
 
     # ------------------------------------------------------------------ snapshots
 
@@ -349,3 +358,80 @@ class CoreUiBackend:
 
     def request_quit(self) -> None:
         self._kernel.request_shutdown("quit from the window")
+
+    # ------------------------------------------------------------------ chat and providers
+
+    def conversations(self) -> tuple[ConversationSummary, ...]:
+        return self._chat.conversations() if self._chat else ()
+
+    def conversation_messages(self, conversation_id: int) -> tuple[ChatMessageView, ...]:
+        return self._chat.conversation_messages(conversation_id) if self._chat else ()
+
+    def send_message(self, conversation_id: int | None, text: str) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE, conversation_id)
+        return self._chat.send_message(conversation_id, text)
+
+    def retry_reply(self, conversation_id: int) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE, conversation_id)
+        return self._chat.retry_reply(conversation_id)
+
+    def stop_reply(self, conversation_id: int) -> None:
+        if self._chat is not None:
+            self._chat.stop_reply(conversation_id)
+
+    def is_replying(self, conversation_id: int) -> bool:
+        return self._chat.is_replying(conversation_id) if self._chat else False
+
+    def delete_conversation(self, conversation_id: int) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE)
+        return self._chat.delete_conversation(conversation_id)
+
+    def delete_all_conversations(self) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE)
+        return self._chat.delete_all_conversations()
+
+    def watch_chat(self, listener: ChatListener) -> Callable[[], None]:
+        if self._chat is None:
+            return lambda: None
+        return self._chat.watch_chat(listener)
+
+    def providers(self) -> ProvidersView:
+        if self._chat is None:
+            return ProvidersView(
+                (), self._settings.privacy.local_only, False, CHAT_UNAVAILABLE, "default"
+            )
+        return self._chat.providers()
+
+    def set_provider_order(self, provider_ids: tuple[str, ...]) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE)
+        return self._chat.set_provider_order(provider_ids)
+
+    def set_provider_model(self, provider_id: str, model: str) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE)
+        return self._chat.set_provider_model(provider_id, model)
+
+    def save_provider_key(self, provider_id: str, key: str) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE)
+        return self._chat.save_provider_key(provider_id, key)
+
+    def remove_provider_key(self, provider_id: str) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE)
+        return self._chat.remove_provider_key(provider_id)
+
+    def check_provider(self, provider_id: str) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE)
+        return self._chat.check_provider(provider_id)
+
+    def reset_providers(self) -> ActionResult:
+        if self._chat is None:
+            return ActionResult(False, CHAT_UNAVAILABLE)
+        return self._chat.reset_providers()

@@ -19,6 +19,7 @@ logs are flushed and closed. See ADR-0004.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import getpass
 import logging
@@ -27,11 +28,13 @@ import platform
 import signal
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn, TextIO
 
 from nova import __version__
+from nova.ai.chat import ChatEngine
 from nova.ai.errors import AIError, ContentRejectedError, ReplyInterruptedError
 from nova.ai.providers import (
     ProviderChoice,
@@ -61,6 +64,7 @@ from nova.core.redaction import REDACTOR
 from nova.core.secret_store import SecretIndex, SecretStore, open_secret_store
 from nova.core.storage import Storage
 from nova.modules.builtin import BUILTIN_MODULES
+from nova.runtime.chat_runtime import ChatRuntime, ProviderPlan, ProviderSettings
 from nova.runtime.kernel_thread import KernelThread
 from nova.runtime.loop import LOOP_CLOSE_TIMEOUT_S as LOOP_CLOSE_TIMEOUT_S  # re-export
 from nova.runtime.loop import run_event_loop as run_event_loop  # re-export (M3 API)
@@ -175,6 +179,8 @@ def start_core_services(
                 f"{paths.database} (schema v{storage.schema_version})",
             )
 
+    _tidy_chat_history(storage, settings.history.keep_days)
+
     # -- secret store
     index: SecretIndex = storage
     secrets = secret_store_factory(index=index)
@@ -206,16 +212,30 @@ def start_core_services(
     return CoreServices(paths, loaded, log_status, storage, secrets, monitor, health, ai)
 
 
+def _tidy_chat_history(storage: Storage, keep_days: int) -> None:
+    """Start-up housekeeping: replies cut off when NOVA last stopped are marked so, and
+    with ``[history] keep_days`` set, old conversations are deleted."""
+    try:
+        recovered = storage.recover_unfinished_messages()
+        if recovered:
+            logger.info("Marked %d unfinished chat replies as interrupted", recovered)
+        if keep_days > 0:
+            cutoff = (datetime.now(UTC) - timedelta(days=keep_days)).isoformat(timespec="seconds")
+            removed = storage.prune_conversations(cutoff)
+            if removed:
+                logger.info("Deleted %d conversations older than %d days", removed, keep_days)
+    except StorageError as exc:
+        logger.warning("Chat history housekeeping failed: %s", exc)
+
+
 def _on_off(value: bool) -> str:
     return "on" if value else "off"
 
 
-def provider_choices(settings: NovaSettings) -> list[ProviderChoice]:
-    choices: list[ProviderChoice] = []
-    for pid in settings.ai.providers:
-        options = settings.ai.provider.get(pid, AIProviderOptions())
-        choices.append(ProviderChoice(pid, options.model, options.daily_requests))
-    return choices
+def provider_choices(settings: NovaSettings, storage: Storage) -> ProviderPlan:
+    """The AI services in effect: the order saved on the Providers page, else
+    ``[ai] providers`` in config.toml."""
+    return ProviderSettings(settings, storage).load()
 
 
 def api_key_lookup(secrets: SecretStore) -> Callable[[str], RevealableKey | None]:
@@ -245,19 +265,25 @@ def _start_ai(
     def shown_settings() -> list[tuple[str, str]]:
         return [
             ("Local only (no cloud AI)", _on_off(settings.privacy.local_only)),
-            ("AI providers", ", ".join(settings.ai.providers) or "none"),
+            (
+                "AI providers",
+                ", ".join(c.provider_id for c in provider_choices(settings, storage).choices)
+                or "none",
+            ),
             ("Connectivity checks", monitor.describe()),
             ("Reduce motion", settings.ui.reduce_motion),
             ("Tray icon", _on_off(settings.ui.tray_icon)),
         ]
 
+    plan = provider_choices(settings, storage)
     built = build_providers(
-        provider_choices(settings),
+        plan.choices,
         api_key_lookup(secrets),
         connect_timeout_s=settings.ai.connect_timeout_s,
         read_timeout_s=settings.ai.read_timeout_s,
     )
-    for problem in built.problems:
+    problems = (*plan.problems, *built.problems)
+    for problem in problems:
         logger.warning("AI settings: %s", problem)
     ai = create_ai_service(
         providers=built.providers,
@@ -267,7 +293,7 @@ def _start_ai(
         store=storage,
         status=status,
         settings=shown_settings,
-        problems=built.problems,
+        problems=problems,
     )
     removed = ai.prune_usage()
     if removed:
@@ -1000,6 +1026,24 @@ def desktop_ui(backend: Backend) -> int:
     return run_window(backend)
 
 
+def create_chat_runtime(services: CoreServices, kernel: Kernel, host: KernelThread) -> ChatRuntime:
+    """The chat window's link to the AI layer. All AI work runs on the kernel thread."""
+
+    def spawn(coro: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
+        return kernel.supervisor.spawn(coro, owner="chat", name=name)
+
+    return ChatRuntime(
+        engine=ChatEngine(lambda: services.ai, services.storage),
+        service=lambda: services.ai,
+        storage=services.storage,
+        settings=services.config.settings,
+        vault=services.secrets,
+        key_lookup=api_key_lookup(services.secrets),
+        submit=host.call_soon,
+        spawn=spawn,
+    )
+
+
 def run_gui(
     *,
     ui_main: UiMain,
@@ -1022,6 +1066,7 @@ def run_gui(
         return EXIT_FATAL
     kernel = create_kernel(services, modules)
     host = KernelThread(kernel, tick_interval_s=status_interval_s)
+    chat = create_chat_runtime(services, kernel, host)
     backend = CoreUiBackend(
         health=services.health,
         kernel=kernel,
@@ -1035,10 +1080,12 @@ def run_gui(
         config_file=services.paths.config_file,
         config_sources=services.config.sources,
         config_problems=(*services.config.errors, *services.config.warnings),
+        chat=chat,
     )
 
     def tick() -> None:
         refresh_ai_health(services)
+        chat.refresh_providers()
         backend.refresh()
 
     host.on_tick = tick
