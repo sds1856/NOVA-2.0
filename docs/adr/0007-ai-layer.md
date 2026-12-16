@@ -25,6 +25,7 @@ carries the router's policy:
 | `QuotaExhaustedError` | no | yes | until the provider's reset time |
 | `AuthFailedError` | no | yes | until its key changes |
 | `ProviderUnavailableError` | yes | yes | short, growing cooldown |
+| `ModelUnavailableError` | no | yes | short, growing cooldown |
 | `NetworkOfflineError` | no | yes (local providers) | none: connectivity decides |
 | `ContentRejectedError` | no | **no** | none |
 

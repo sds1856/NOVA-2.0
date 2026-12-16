@@ -11,6 +11,8 @@ classifiers = [
     "Private :: Do Not Upload",
 ]
 dependencies = [
+    # HTTP client for the cloud AI adapters (BSD-3-Clause); no vendor SDKs.
+    "httpx>=0.28,<1",
     "keyring>=25.6,<26",
     "platformdirs>=4.3,<5",
     "pydantic>=2.11,<3",

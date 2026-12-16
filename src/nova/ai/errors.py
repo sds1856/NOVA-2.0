@@ -10,6 +10,7 @@ RateLimitedError           no           yes                until ``retry_after``
 QuotaExhaustedError        no           yes                until ``resets_at``
 AuthFailedError            no           yes                until its key changes
 ProviderUnavailableError   yes          yes                short, growing cooldown
+ModelUnavailableError      no           yes                short, growing cooldown
 NetworkOfflineError        no           yes (local only)   none: connectivity decides
 ContentRejectedError       no           **no**             none
 =========================  ===========  =================  ==========================
@@ -81,6 +82,12 @@ class ProviderUnavailableError(AIError):
     """The provider is down, timed out or answered with a server error."""
 
     retry_once = True
+    cools_down = True
+
+
+class ModelUnavailableError(AIError):
+    """The configured model does not exist (any more) or this key may not use it."""
+
     cools_down = True
 
 
