@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -59,6 +60,7 @@ log = logging.getLogger("nova.ai.providers")
 CONNECT_TIMEOUT_S = 10.0
 READ_TIMEOUT_S = 60.0  # longest silence while a reply streams
 MAX_ERROR_BODY_BYTES = 16_384  # read at most this much of an error response
+KEY_CHECK_INTERVAL_S = 30.0  # how long "is a key saved?" is remembered for the status
 USER_AGENT = f"NOVA/{__version__}"
 
 
@@ -115,20 +117,32 @@ class ChatCompletionsProvider(AIProvider):
             connect=connect_timeout_s, read=read_timeout_s, write=connect_timeout_s, pool=5.0
         )
         self._transport = transport
+        self._key_checked_at: float | None = None
+        self._key_saved = False
 
     @property
     def model(self) -> str:
         return self._model
 
+    def setup_problem(self) -> str | None:
+        """No API key saved (checked in Credential Manager at most every 30 s)."""
+        now = time.monotonic()
+        if self._key_checked_at is None or now - self._key_checked_at >= KEY_CHECK_INTERVAL_S:
+            self._key_saved = self._key() is not None
+            self._key_checked_at = now
+        return None if self._key_saved else self._missing_key_message()
+
+    def _missing_key_message(self) -> str:
+        hint = f" {self._endpoint.key_hint}" if self._endpoint.key_hint else ""
+        return f"No API key is saved for {self.display_name}.{hint}"
+
     # ------------------------------------------------------------ requests
 
     def _authorization(self) -> dict[str, str]:
         key = self._key()
+        self._key_saved, self._key_checked_at = key is not None, time.monotonic()
         if key is None:
-            hint = f" {self._endpoint.key_hint}" if self._endpoint.key_hint else ""
-            raise AuthFailedError(
-                f"No API key is saved for {self.display_name}.{hint}", provider_id=self.id
-            )
+            raise AuthFailedError(self._missing_key_message(), provider_id=self.id)
         return {"Authorization": f"Bearer {key.reveal_for_request()}"}
 
     def _client(self) -> httpx.AsyncClient:

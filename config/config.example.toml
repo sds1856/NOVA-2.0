@@ -33,7 +33,22 @@ offline_backoff_initial_s = 5.0   # while offline: 5s, 10s, 20s ... up to the ma
 offline_backoff_max_s = 60.0
 
 [privacy]
-local_only = false  # true = never contact any AI provider (enforced from M5)
+local_only = false  # true = never contact a cloud AI service (enforced by the AI router)
+
+[ai]
+# Cloud AI services, in the order NOVA asks them; empty = NOVA never contacts any.
+# Known ids: "groq", "gemini", "openrouter" (free access only). Each one also needs its
+# API key saved in Windows Credential Manager with:  nova --set-key <id>
+# API keys NEVER go in this file.
+providers = []
+connect_timeout_s = 10.0
+read_timeout_s = 60.0  # longest silence while a reply streams
+
+# Optional, per service: another model, or a local daily cap on requests.
+[ai.provider]
+# [ai.provider.groq]
+# model = "llama-3.1-8b-instant"
+# daily_requests = 500
 
 [kernel]
 start_timeout_s = 10.0       # each module's setup() and start() must finish within this

@@ -74,6 +74,7 @@ class ProviderState(StrEnum):
     COOLING_DOWN = "cooling_down"
     KEY_REFUSED = "key_refused"
     QUOTA_USED_UP = "quota_used_up"
+    NOT_SET_UP = "not_set_up"  # e.g. no API key saved: never contacted
     LOCAL_ONLY = "local_only"  # cloud provider while privacy.local_only is on
     OFFLINE = "offline"  # cloud provider while the PC is offline
 
@@ -165,6 +166,9 @@ class AIRouter:
         cloud = provider.kind is ProviderKind.CLOUD
         if cloud and self._local_only:
             return ProviderState.LOCAL_ONLY, "Cloud AI is turned off (local only)", None
+        problem = provider.setup_problem()
+        if problem:
+            return ProviderState.NOT_SET_UP, problem, None
         if health.key_refused:
             return ProviderState.KEY_REFUSED, "Its API key is missing or was refused", None
         now = self._clock()

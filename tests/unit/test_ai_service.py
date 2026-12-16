@@ -160,7 +160,10 @@ async def test_health_is_degraded_when_no_provider_can_answer(db: Storage) -> No
     svc.router._health["cloud"].key_refused = True  # pyright: ignore[reportPrivateUsage]
     state, reason = svc.health()
     assert state is ServiceState.DEGRADED
-    assert reason == "none of the 1 AI providers can answer now; built-in commands only (/help)"
+    assert reason == (
+        "none of the 1 AI providers can answer now (Scripted cloud: Its API key is missing or "
+        "was refused); built-in commands only (/help)"
+    )
 
 
 def test_prune_usage_keeps_recent_counts(db: Storage) -> None:

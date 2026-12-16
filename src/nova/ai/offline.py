@@ -45,6 +45,7 @@ _STATE_LABELS = {
     ProviderState.READY: "ready",
     ProviderState.COOLING_DOWN: "paused",
     ProviderState.KEY_REFUSED: "API key missing or refused",
+    ProviderState.NOT_SET_UP: "not set up",
     ProviderState.QUOTA_USED_UP: "free allowance used up",
     ProviderState.LOCAL_ONLY: "off (local only)",
     ProviderState.OFFLINE: "offline",

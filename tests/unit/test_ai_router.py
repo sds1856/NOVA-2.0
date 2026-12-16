@@ -348,3 +348,18 @@ async def test_closing_closes_every_provider_even_if_one_fails() -> None:
     second = ScriptedProvider("b")
     await AIRouter([first, second]).aclose()
     assert second.closed
+
+
+class NotSetUp(ScriptedProvider):
+    def setup_problem(self) -> str | None:
+        return "No API key is saved"
+
+
+async def test_a_provider_that_is_not_set_up_is_never_called() -> None:
+    missing = NotSetUp("missing", Reply(("x",)))
+    ready = ScriptedProvider("ready", Reply(("ok",)))
+    router = AIRouter([missing, ready])
+    assert [c.provider_id async for c in router.chat([ChatMessage(Role.USER, "hi")])] == ["ready"]
+    assert missing.calls == []
+    status = router.status()[0]
+    assert (status.state, status.reason) == (ProviderState.NOT_SET_UP, "No API key is saved")

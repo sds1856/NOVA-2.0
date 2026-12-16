@@ -50,11 +50,22 @@ class ReplyPart:
 
 class AIService:
     def __init__(
-        self, *, router: AIRouter, responder: OfflineResponder, quota: QuotaTracker | None = None
+        self,
+        *,
+        router: AIRouter,
+        responder: OfflineResponder,
+        quota: QuotaTracker | None = None,
+        problems: Sequence[str] = (),
     ) -> None:
         self._router = router
         self._responder = responder
         self._quota = quota
+        self._problems = tuple(problems)
+
+    @property
+    def problems(self) -> tuple[str, ...]:
+        """Set-up problems found at start (e.g. an unknown provider id). Safe to show."""
+        return self._problems
 
     @property
     def router(self) -> AIRouter:
@@ -98,6 +109,8 @@ class AIService:
     def health(self) -> tuple[ServiceState, str]:
         """The AI layer's state for the status panel and diagnostics (safe to show)."""
         providers = self._router.status()
+        if self._problems:
+            return ServiceState.DEGRADED, "AI settings problem: " + "; ".join(self._problems)
         if not providers:
             return ServiceState.OK, "no AI provider is set up; built-in commands only (/help)"
         ready = [p for p in providers if p.state is ProviderState.READY]
@@ -110,9 +123,11 @@ class AIService:
                 "local only: cloud AI is turned off and no local AI is set up; "
                 "built-in commands only (/help)",
             )
+        first = next((p for p in providers if p.reason), None)
+        why = f" ({first.display_name}: {first.reason})" if first is not None else ""
         return (
             ServiceState.DEGRADED,
-            f"none of the {total} AI providers can answer now; built-in commands only (/help)",
+            f"none of the {total} AI providers can answer now{why}; built-in commands only (/help)",
         )
 
     def prune_usage(self) -> int:
@@ -132,6 +147,7 @@ def create_ai_service(
     allowances: Mapping[str, DailyAllowance] | None = None,
     status: Callable[[], Sequence[tuple[str, str]]] = lambda: (),
     settings: Callable[[], Sequence[tuple[str, str]]] = lambda: (),
+    problems: Sequence[str] = (),
 ) -> AIService:
     """Compose the AI layer from NOVA's core services.
 
@@ -150,4 +166,4 @@ def create_ai_service(
         quota=quota,
     )
     responder = OfflineResponder(providers=router.status, status=status, settings=settings)
-    return AIService(router=router, responder=responder, quota=quota)
+    return AIService(router=router, responder=responder, quota=quota, problems=problems)

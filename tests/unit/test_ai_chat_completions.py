@@ -422,3 +422,35 @@ def test_presets_and_privacy_notes() -> None:
     assert "improve its products" in notes["gemini"]
     for found in PRESETS.values():
         assert found.key_page.startswith("https://")
+
+
+async def test_setup_problem_checks_the_key_without_network(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nova.ai.providers import chat_completions
+
+    saved: list[FakeKey | None] = [None]
+    lookups: list[int] = []
+
+    def lookup() -> FakeKey | None:
+        lookups.append(1)
+        return saved[0]
+
+    now = [1000.0]
+    monkeypatch.setattr(chat_completions.time, "monotonic", lambda: now[0])
+    recorder = Recorder(streaming(delta("x", "stop")))
+    p = ChatCompletionsProvider(
+        "groq",
+        display_name="Groq",
+        endpoint=PRESETS["groq"].endpoint,
+        key=lookup,
+        transport=httpx.MockTransport(recorder),
+    )
+    assert p.setup_problem() is not None
+    saved[0] = FakeKey()
+    assert p.setup_problem() is not None  # remembered for 30 s
+    assert len(lookups) == 1
+    now[0] += 30
+    assert p.setup_problem() is None
+    assert recorder.requests == []
+    assert await reply(p) == "x"  # a request re-reads the key at once

@@ -71,6 +71,11 @@ class AIProvider(ABC):
     async def health_check(self) -> ProviderHealth:
         """Whether the provider can answer now. Never raises."""
 
+    def setup_problem(self) -> str | None:
+        """Why this provider cannot be used yet, found WITHOUT contacting it (for
+        example: no API key saved). ``None`` when it is ready to be tried. Safe to show."""
+        return None
+
     async def list_models(self) -> tuple[str, ...]:
         """The models this provider offers, if it can tell (optional)."""
         return ()

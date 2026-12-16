@@ -7,7 +7,8 @@ Every step except the data folder can fail without stopping NOVA: the service ru
 clearly reported degraded mode instead. An unusable data folder is fatal (exit code 2).
 
 Commands: ``nova`` (start, check, stop), ``nova --diagnose`` (report), ``nova --run``
-(run headless until Ctrl+C).
+(run headless until Ctrl+C), ``nova --gui`` (desktop window), and for the cloud AI
+services (M6): ``--set-key``, ``--remove-key``, ``--test-provider`` and ``--ask``.
 
 Forced exit (``os._exit``) is used in exactly one case, after a ``--run`` shutdown: the
 kernel's shutdown deadline has passed AND a worker thread is confirmed still alive (Python
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import getpass
 import logging
 import os
 import platform
@@ -30,10 +32,20 @@ from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
 from nova import __version__
+from nova.ai.errors import AIError, ContentRejectedError, ReplyInterruptedError
+from nova.ai.providers import (
+    ProviderChoice,
+    build_providers,
+    key_name,
+    known_provider_ids,
+    preset,
+    privacy_notes,
+)
+from nova.ai.providers.chat_completions import RevealableKey
 from nova.ai.service import AIService, create_ai_service
-from nova.core.config import LoadedConfig, NovaSettings, load_config
+from nova.core.config import AIProviderOptions, LoadedConfig, NovaSettings, load_config
 from nova.core.connectivity import ConnectivityMonitor, Probe, tcp_probe
-from nova.core.errors import DataPathError, StorageError
+from nova.core.errors import DataPathError, NovaError, StorageError
 from nova.core.health import HealthReport, ServiceState
 from nova.core.kernel import Kernel, ShutdownSummary
 from nova.core.logs import (
@@ -185,8 +197,8 @@ def start_core_services(
     else:
         health.set("connectivity", ServiceState.OK, monitor.describe())
 
-    # -- AI layer (M5: no provider adapters yet, so built-in commands only)
-    ai = _start_ai(settings, storage, monitor)
+    # -- AI layer: only the providers listed in [ai] providers; none by default
+    ai = _start_ai(settings, storage, monitor, secrets)
     health.set("ai", *ai.health())
 
     for problem in health.problems:
@@ -198,7 +210,32 @@ def _on_off(value: bool) -> str:
     return "on" if value else "off"
 
 
-def _start_ai(settings: NovaSettings, storage: Storage, monitor: ConnectivityMonitor) -> AIService:
+def provider_choices(settings: NovaSettings) -> list[ProviderChoice]:
+    choices: list[ProviderChoice] = []
+    for pid in settings.ai.providers:
+        options = settings.ai.provider.get(pid, AIProviderOptions())
+        choices.append(ProviderChoice(pid, options.model, options.daily_requests))
+    return choices
+
+
+def api_key_lookup(secrets: SecretStore) -> Callable[[str], RevealableKey | None]:
+    """Reads API keys from Windows Credential Manager only, at the moment of use."""
+
+    def lookup(name: str) -> RevealableKey | None:
+        if not secrets.available:
+            return None
+        try:
+            return secrets.get(name)
+        except NovaError as exc:
+            logger.warning("Could not read the saved key '%s' (%s)", name, type(exc).__name__)
+            return None
+
+    return lookup
+
+
+def _start_ai(
+    settings: NovaSettings, storage: Storage, monitor: ConnectivityMonitor, secrets: SecretStore
+) -> AIService:
     def status() -> list[tuple[str, str]]:
         return [
             ("Connectivity", monitor.describe()),
@@ -208,18 +245,29 @@ def _start_ai(settings: NovaSettings, storage: Storage, monitor: ConnectivityMon
     def shown_settings() -> list[tuple[str, str]]:
         return [
             ("Local only (no cloud AI)", _on_off(settings.privacy.local_only)),
+            ("AI providers", ", ".join(settings.ai.providers) or "none"),
             ("Connectivity checks", monitor.describe()),
             ("Reduce motion", settings.ui.reduce_motion),
             ("Tray icon", _on_off(settings.ui.tray_icon)),
         ]
 
+    built = build_providers(
+        provider_choices(settings),
+        api_key_lookup(secrets),
+        connect_timeout_s=settings.ai.connect_timeout_s,
+        read_timeout_s=settings.ai.read_timeout_s,
+    )
+    for problem in built.problems:
+        logger.warning("AI settings: %s", problem)
     ai = create_ai_service(
-        providers=(),  # cloud adapters arrive in M6, an optional local runtime later
+        providers=built.providers,
+        allowances=built.allowances,
         local_only=settings.privacy.local_only,
         connectivity=monitor,
         store=storage,
         status=status,
         settings=shown_settings,
+        problems=built.problems,
     )
     removed = ai.prune_usage()
     if removed:
@@ -386,6 +434,9 @@ def render_diagnostics(services: CoreServices, kernel: Kernel | None = None) -> 
     for p in providers:
         state = p.state.value + (f" - {p.reason}" if p.reason else "")
         lines.append(f"  provider       {p.display_name} ({p.kind.value}): {state}")
+    lines += [f"  PROBLEM        {problem}" for problem in services.ai.problems]
+    notes = privacy_notes([p.provider_id for p in providers])
+    lines += [f"  privacy        {pid}: {note}" for pid, note in notes.items()]
     lines.append(
         f"  commands       {', '.join('/' + c for c in services.ai.responder.command_names)}"
     )
@@ -431,6 +482,25 @@ def build_parser() -> argparse.ArgumentParser:
         "1 = problems while stopping, 2 = data folder unusable, 3 = the window could not "
         "be shown, 130 = second Ctrl+C during shutdown)",
     )
+    ids = ", ".join(known_provider_ids())
+    mode.add_argument(
+        "--set-key",
+        metavar="ID",
+        help=f"save the API key of a cloud AI service ({ids}) in Windows Credential "
+        "Manager; the key is typed hidden and never stored anywhere else",
+    )
+    mode.add_argument("--remove-key", metavar="ID", help="delete a saved API key")
+    mode.add_argument(
+        "--test-provider",
+        metavar="ID",
+        help="send one request to check that a saved key works (exit code 0 = it works)",
+    )
+    mode.add_argument(
+        "--ask",
+        metavar="TEXT",
+        help="send one message and print the reply (exit code 0 = answered); "
+        "commands such as /help are answered without AI",
+    )
     return parser
 
 
@@ -464,6 +534,215 @@ def run(
         return EXIT_OK
     finally:
         services.close()
+
+
+# ---------------------------------------------------------------------- AI commands (M6)
+
+SecretReader = Callable[[str], str]
+
+
+def _unknown_provider(provider_id: str) -> str | None:
+    if provider_id in known_provider_ids():
+        return None
+    return f"Unknown AI provider '{provider_id}'. Known: {', '.join(known_provider_ids())}."
+
+
+def _ai_command(
+    environ: Mapping[str, str] | None,
+    secret_store_factory: SecretStoreFactory,
+    action: Callable[[CoreServices], int],
+) -> int:
+    try:
+        services = start_core_services(environ=environ, secret_store_factory=secret_store_factory)
+    except DataPathError as exc:
+        print(f"{APP_NAME} cannot start: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+    try:
+        return action(services)
+    finally:
+        services.close()
+
+
+def set_key(
+    provider_id: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    secret_store_factory: SecretStoreFactory = open_secret_store,
+    read_secret: SecretReader = getpass.getpass,
+    out: TextIO | None = None,
+) -> int:
+    """``nova --set-key <id>``: save a provider's API key in Windows Credential Manager.
+    The key is typed without being shown, and is never written anywhere else."""
+    stream = out or sys.stdout
+    unknown = _unknown_provider(provider_id)
+    if unknown:
+        print(unknown, file=stream)
+        return EXIT_DEGRADED
+
+    def action(services: CoreServices) -> int:
+        found = preset(provider_id)
+        name = found.display_name if found else provider_id
+        if not services.secrets.available:
+            print(
+                f"Cannot save the key: {services.secrets.unavailable_reason}. NOVA keeps API "
+                "keys only in Windows Credential Manager.",
+                file=stream,
+            )
+            return EXIT_DEGRADED
+        if found:
+            print(f"Get a free key at {found.key_page}", file=stream)
+        try:
+            value = read_secret(f"API key for {name} (typing is hidden, Enter to finish): ")
+        except (EOFError, KeyboardInterrupt):
+            print("\nNothing saved.", file=stream)
+            return EXIT_DEGRADED
+        value = value.strip()
+        if not value:
+            print("Nothing saved (the key was empty).", file=stream)
+            return EXIT_DEGRADED
+        try:
+            services.secrets.set(key_name(provider_id), value)
+        except NovaError as exc:
+            message = REDACTOR.redact(f"The key was not saved: {exc}")
+            print(message.replace(value, "[REDACTED]"), file=stream)
+            return EXIT_DEGRADED
+        finally:
+            del value
+        print(f"The key for {name} is saved in Windows Credential Manager.", file=stream)
+        if provider_id not in services.config.settings.ai.providers:
+            print(
+                f"NOVA will use {name} once '{provider_id}' is listed in [ai] providers in "
+                f"{services.paths.config_file}",
+                file=stream,
+            )
+        return EXIT_OK
+
+    return _ai_command(environ, secret_store_factory, action)
+
+
+def remove_key(
+    provider_id: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    secret_store_factory: SecretStoreFactory = open_secret_store,
+    out: TextIO | None = None,
+) -> int:
+    """``nova --remove-key <id>``: delete a provider's API key from Credential Manager."""
+    stream = out or sys.stdout
+    unknown = _unknown_provider(provider_id)
+    if unknown:
+        print(unknown, file=stream)
+        return EXIT_DEGRADED
+
+    def action(services: CoreServices) -> int:
+        if not services.secrets.available:
+            print(f"Cannot remove the key: {services.secrets.unavailable_reason}.", file=stream)
+            return EXIT_DEGRADED
+        try:
+            removed = services.secrets.delete(key_name(provider_id))
+        except NovaError as exc:
+            print(REDACTOR.redact(f"The key was not removed: {exc}"), file=stream)
+            return EXIT_DEGRADED
+        print("The key was removed." if removed else "No key was saved.", file=stream)
+        return EXIT_OK
+
+    return _ai_command(environ, secret_store_factory, action)
+
+
+def check_provider(
+    provider_id: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    secret_store_factory: SecretStoreFactory = open_secret_store,
+    out: TextIO | None = None,
+) -> int:
+    """``nova --test-provider <id>``: one explicit request to check the key works."""
+    stream = out or sys.stdout
+    unknown = _unknown_provider(provider_id)
+    if unknown:
+        print(unknown, file=stream)
+        return EXIT_DEGRADED
+
+    def action(services: CoreServices) -> int:
+        settings = services.config.settings
+        if settings.privacy.local_only:
+            print(
+                "Local only is on: NOVA contacts no cloud AI service. Nothing was sent.",
+                file=stream,
+            )
+            return EXIT_DEGRADED
+        options = settings.ai.provider.get(provider_id, AIProviderOptions())
+        built = build_providers(
+            [ProviderChoice(provider_id, options.model, options.daily_requests)],
+            api_key_lookup(services.secrets),
+            connect_timeout_s=settings.ai.connect_timeout_s,
+            read_timeout_s=settings.ai.read_timeout_s,
+        )
+        if not built.providers:
+            print("; ".join(built.problems), file=stream)
+            return EXIT_DEGRADED
+        provider = built.providers[0]
+        problem = provider.setup_problem()
+        if problem:
+            print(f"{problem} Nothing was sent.", file=stream)
+            return EXIT_DEGRADED
+        print(f"Asking {provider.display_name} whether the key works...", file=stream)
+        health = run_event_loop(provider.health_check)
+        verdicts = {
+            "available": "OK: the key works.",
+            "unauthenticated": "The key was refused. Save a new one with nova --set-key.",
+        }
+        print(verdicts.get(health.value, "The service could not be reached."), file=stream)
+        return EXIT_OK if health.value == "available" else EXIT_DEGRADED
+
+    return _ai_command(environ, secret_store_factory, action)
+
+
+def ask(
+    text: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    secret_store_factory: SecretStoreFactory = open_secret_store,
+    out: TextIO | None = None,
+) -> int:
+    """``nova --ask "..."``: one message, the reply streamed to the console. Each reply
+    is labelled with who wrote it: an AI service, or NOVA itself (never AI)."""
+    stream = out or sys.stdout
+
+    def action(services: CoreServices) -> int:
+        check_connectivity_once(services)
+
+        async def converse() -> int:
+            writer: str | None = "?"  # nothing printed yet
+            by_ai = False
+            try:
+                async for part in services.ai.reply(text):
+                    if part.provider_id != writer:
+                        writer = part.provider_id
+                        found = preset(writer) if writer else None
+                        label = found.display_name if found else (writer or "NOVA, not AI")
+                        print(f"[{label}]", file=stream)
+                    by_ai = by_ai or part.by_ai
+                    print(part.text, end="", file=stream, flush=True)
+            except ReplyInterruptedError as exc:
+                print(f"\n[The reply was cut off: {exc.cause}]", file=stream)
+                return EXIT_DEGRADED
+            except ContentRejectedError as exc:
+                print(f"[{exc}]", file=stream)
+                return EXIT_DEGRADED
+            except AIError as exc:
+                print(f"[{exc}]", file=stream)
+                return EXIT_DEGRADED
+            except ValueError as exc:
+                print(str(exc), file=stream)
+                return EXIT_DEGRADED
+            print(file=stream)
+            is_command = services.ai.responder.is_command(text)
+            return EXIT_OK if by_ai or is_command else EXIT_DEGRADED
+
+        return run_event_loop(converse)
+
+    return _ai_command(environ, secret_store_factory, action)
 
 
 # ---------------------------------------------------------------------- headless run
@@ -805,4 +1084,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_headless()
     if args.gui:
         return run_gui(ui_main=desktop_ui)
+    if args.set_key:
+        return set_key(args.set_key)
+    if args.remove_key:
+        return remove_key(args.remove_key)
+    if args.test_provider:
+        return check_provider(args.test_provider)
+    if args.ask is not None:
+        return ask(args.ask)
     return run(diagnose=args.diagnose)
