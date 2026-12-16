@@ -192,6 +192,7 @@ class ChatMessageView:
     text: str = field(repr=False)
     state: MessageState = "complete"
     provider_id: str | None = None
+    created_at: str = ""  # ISO 8601 UTC when saved; "" for a reply still arriving
 
 
 @dataclass(frozen=True, slots=True)

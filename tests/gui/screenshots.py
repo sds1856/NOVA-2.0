@@ -23,9 +23,23 @@ from PySide6.QtWidgets import QApplication
 from tests.gui.conftest import OFFSCREEN_ARGV
 
 WINDOW_SIZES = ((1920, 1080), (1366, 768), (960, 600))
+# (question, writer, role, reply, state): the replies are played by the scripted test
+# backend to show the layout; they are not AI output.
 CONVERSATION = (
-    "Hello NOVA. What can you do today?",
-    "Can you keep an eye on my system while I work?",
+    (
+        "What can you do today?",
+        "NOVA",
+        "nova",
+        "No AI service is set up, so NOVA answers built-in commands only. Type /help.",
+        "complete",
+    ),
+    (
+        "Summarise this paragraph for me, please.",
+        "Alpha AI",
+        "assistant",
+        "Here is a short summary of the paragraph you sent",
+        "stopped",
+    ),
 )
 
 
@@ -43,7 +57,7 @@ def main() -> None:
     argv = ["nova-screenshots"] if native else ["nova-screenshots", *OFFSCREEN_ARGV[1:]]
     app = QApplication(argv)
     from nova.ui import platform, resources, theme
-    from nova.ui.contracts import Health, Phase
+    from nova.ui.contracts import ChatMessageView, ChatUpdate, ChatUpdateKind, Health, Phase
     from nova.ui.main_window import MainWindow
     from tests.gui.fakes import FakeBackend
     from tests.ui.test_status_panel_model import all_services, running
@@ -80,9 +94,16 @@ def main() -> None:
     if body is not None:
         save("settings-full", body.grab())
     window.show_page("chat")
-    for text in CONVERSATION:
-        window.chat_page.input_bar.editor.setPlainText(text)
+    for number, (question, writer, role, text, state) in enumerate(CONVERSATION, start=900):
+        window.chat_page.input_bar.editor.setPlainText(question)
         window.chat_page.input_bar.submit()
+        cid = window.chat_page.chat.conversation_id
+        assert cid is not None
+        pid = None if role == "nova" else "alpha"
+        view = ChatMessageView(number, role, writer, text, state, pid)  # type: ignore[arg-type]
+        backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_STARTED, cid, view))
+        backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_FINISHED, cid, view))
+        backend.publish_chat(ChatUpdate(ChatUpdateKind.IDLE, cid))
     settle()
     save("chat-messages", window.grab())
 

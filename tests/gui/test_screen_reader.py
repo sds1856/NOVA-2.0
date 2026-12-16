@@ -35,10 +35,10 @@ from nova.core.redaction import REDACTOR
 from nova.ui import platform
 from nova.ui.main_window import MainWindow
 from nova.ui.tray import Tray
-from nova.ui.viewmodels.chat import SYSTEM_NOTICE, VOICE_NOTICE
+from nova.ui.viewmodels.chat import VOICE_NOTICE
 from nova.ui.viewmodels.layout import PAGES
 from tests.gui.fakes import FakeBackend
-from tests.gui.test_chat import send
+from tests.gui.test_chat import answer, send
 from tests.gui.test_settings import real_backend, start
 from tests.ui.test_status_panel_model import running
 
@@ -124,39 +124,31 @@ def tree_texts(root: QWidget) -> list[str]:
     return texts
 
 
-# ---------------------------------------------------------------- 5.2 the AI notice
+# ---------------------------------------------------------------- 5.2 replies
 
 
-def test_the_first_message_announces_the_m5_notice_and_later_ones_do_not(
-    window: MainWindow, said: list[Said]
-) -> None:
-    send(window.chat_page, "first")
-    assert [s.text for s in said] == [SYSTEM_NOTICE]
-    assert said[0].politeness == POLITE  # read after the current speech, not over it
-    source = said[0].source
+def test_a_reply_is_read_out_once_when_it_is_complete(window: MainWindow, said: list[Said]) -> None:
+    send(window.chat_page, "first", then_idle=False)
+    said.clear()
+    answer(window.chat_page, "Hello ", "there")
+    replies = [s for s in said if s.text.startswith("Alpha AI: ")]
+    assert [s.text for s in replies] == ["Alpha AI: Hello there"]
+    assert replies[0].politeness == POLITE  # read after the current speech, not over it
+    source = replies[0].source
     assert isinstance(source, QWidget)
     assert source.window() is window  # comes from NOVA's own window
     said.clear()
-    for text in ("second", "third", "fourth"):
+    for text in ("second", "third"):
         send(window.chat_page, text)
-    assert said == []
-    assert window.chat_page.chat.messages[-1].text == "fourth"  # the messages did arrive
+    assert not [s for s in said if s.text.startswith("Alpha AI")]  # nothing made up
+    assert window.chat_page.chat.messages[-1].text == "third"  # the messages did arrive
 
 
-def test_a_new_conversation_announces_the_notice_again(
-    qapp: QApplication, said: list[Said]
-) -> None:
-    # The conversation is never saved: a new window (a restart) is a new conversation.
-    for _ in range(2):
-        win = make_window(FakeBackend(running()))
-        try:
-            send(win.chat_page, "hello")
-            send(win.chat_page, "again")
-        finally:
-            win.close()
-            win.deleteLater()
-            QApplication.processEvents()
-    assert [s.text for s in said] == [SYSTEM_NOTICE, SYSTEM_NOTICE]
+def test_nova_answers_are_read_out_as_not_ai(window: MainWindow, said: list[Said]) -> None:
+    send(window.chat_page, "hello", then_idle=False)
+    said.clear()
+    answer(window.chat_page, "No AI service is set up.", writer="NOVA", role="nova")
+    assert "NOVA (not AI): No AI service is set up." in [s.text for s in said]
 
 
 # ---------------------------------------------------------------- 5.1 page navigation

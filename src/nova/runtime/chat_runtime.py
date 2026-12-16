@@ -262,6 +262,7 @@ class ChatRuntime:
             text,
             _state(record.state),
             record.provider_id,
+            record.created_at,
         )
 
     def send_message(self, conversation_id: int | None, text: str) -> ActionResult:

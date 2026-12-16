@@ -83,7 +83,7 @@ def test_future_features_say_so_plainly(window: MainWindow) -> None:
     assert isinstance(memory, PlaceholderPage)
     assert isinstance(skills, PlaceholderPage)
     assert memory.notice.text() == MEMORY_NOTICE
-    assert "nothing you type is saved" in MEMORY_NOTICE
+    assert "does not learn or store memories yet" in MEMORY_NOTICE
     assert skills.notice.text() == SKILLS_NOTICE
 
 

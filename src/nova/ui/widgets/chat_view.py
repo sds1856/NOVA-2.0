@@ -5,6 +5,8 @@
 * Text is laid out as plain text with ``QTextLayout``: no rich text, no links, no
   images, so nothing in a message can load a file or reach the network. Long words wrap
   anywhere instead of running off the bubble.
+* Every message says who wrote it: "You", the AI service's name, or "NOVA (not AI)"
+  for NOVA's own answers; a reply still arriving, stopped, cut off or failed says so.
 * Screen readers read each message from ``AccessibleTextRole`` ("You, 14:02: …"). Up,
   Down, Page Up/Down, Home and End move through the messages; Ctrl+C (or the context
   menu) copies the selected message.
@@ -29,6 +31,7 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTimer,
+    Signal,
 )
 from PySide6.QtGui import (
     QColor,
@@ -88,8 +91,11 @@ NAVIGATION_KEYS = frozenset(
 class MessageListModel(QAbstractListModel):
     """Rows mirror ``ChatViewModel.messages``; updated from its change events."""
 
+    rows_updated = Signal(list)  # rows whose text or state changed (a reply arriving)
+
     def __init__(self, chat: ChatViewModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._chat = chat
         self._messages: list[ChatMessage] = list(chat.messages)
         self._unsubscribe = chat.subscribe(self._apply)
 
@@ -123,6 +129,11 @@ class MessageListModel(QAbstractListModel):
         return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
 
     def _apply(self, change: ChatChange) -> None:
+        if change.reset:
+            self.beginResetModel()
+            self._messages = list(self._chat.messages)
+            self.endResetModel()
+            return
         if change.removed:
             self.beginRemoveRows(QModelIndex(), 0, change.removed - 1)
             del self._messages[: change.removed]
@@ -132,19 +143,29 @@ class MessageListModel(QAbstractListModel):
             self.beginInsertRows(QModelIndex(), first, first + len(change.added) - 1)
             self._messages.extend(change.added)
             self.endInsertRows()
+        if change.updated:
+            current = self._chat.messages
+            for row in change.updated:
+                if 0 <= row < len(self._messages) and row < len(current):
+                    self._messages[row] = current[row]
+                    index = self.index(row, 0)
+                    self.dataChanged.emit(index, index)
+            self.rows_updated.emit(list(change.updated))
 
 
 @dataclass(slots=True)
 class _Laid:
     layout: QTextLayout
+    text: str  # the text it was laid out for (a reply grows while it arrives)
     width: float  # the width it was laid out for
     text_width: float
     text_height: float
 
 
 class MessageDelegate(QStyledItemDelegate):
-    """Paints one message: the user's in a crimson-tinted bubble on the right, NOVA's
-    local notice in a quiet glass card on the left with an info icon."""
+    """Paints one message: the user's in a crimson-tinted bubble on the right, an AI
+    reply in a glass card on the left, NOVA's own answers in a quieter card with an
+    info icon."""
 
     def __init__(self, view: ChatView) -> None:
         super().__init__(view)
@@ -172,7 +193,7 @@ class MessageDelegate(QStyledItemDelegate):
         return max(min(width * BUBBLE_FRACTION, MAX_BUBBLE), 120.0)
 
     def _text_max(self, message: ChatMessage) -> float:
-        extra = 2 * PAD_X + (ICON + ICON_GAP if message.sender is Sender.SYSTEM else 0.0)
+        extra = 2 * PAD_X + (ICON + ICON_GAP if message.sender is Sender.NOVA else 0.0)
         return max(self._bubble_max() - extra, 40.0)
 
     def laid_out(self, message: ChatMessage) -> _Laid:
@@ -180,7 +201,7 @@ class MessageDelegate(QStyledItemDelegate):
         while the width stays the same)."""
         width = self._text_max(message)
         laid = self._cache.get(message.id)
-        if laid is None or laid.width != width:
+        if laid is None or laid.width != width or laid.text != message.text:
             laid = self._lay_out(message.text, width)
             self._cache[message.id] = laid
         return laid
@@ -204,10 +225,10 @@ class MessageDelegate(QStyledItemDelegate):
             height += line.height()
             natural = max(natural, line.naturalTextWidth())
         layout.endLayout()
-        return _Laid(layout, width, min(natural, width), height)
+        return _Laid(layout, text, width, min(natural, width), height)
 
     def _bubble_rect(self, message: ChatMessage, laid: _Laid, top: float) -> QRectF:
-        extra = ICON + ICON_GAP if message.sender is Sender.SYSTEM else 0.0
+        extra = ICON + ICON_GAP if message.sender is Sender.NOVA else 0.0
         width = laid.text_width + extra + 2 * PAD_X
         height = max(laid.text_height, ICON if extra else 0.0) + 2 * PAD_Y
         y = top + ROW_GAP / 2 + self._meta_height + META_GAP
@@ -244,14 +265,17 @@ class MessageDelegate(QStyledItemDelegate):
             if user:
                 meta.setLeft(SIDE_MARGIN)
             align = Qt.AlignmentFlag.AlignRight if user else Qt.AlignmentFlag.AlignLeft
-            label = f"{message.sender_label}  ·  {message.time_label}"
-            painter.drawText(meta, int(align | Qt.AlignmentFlag.AlignVCenter), label)
+            painter.drawText(meta, int(align | Qt.AlignmentFlag.AlignVCenter), message.meta_label)
 
             path = QPainterPath()
             path.addRoundedRect(bubble.adjusted(0.5, 0.5, -0.5, -0.5), RADIUS, RADIUS)
+            nova = message.sender is Sender.NOVA
             if user:
                 painter.fillPath(path, QColor(TOKENS.accent_dim))
                 painter.setPen(QPen(_alpha(TOKENS.accent, 110), 1.0))
+            elif not nova:  # an AI reply
+                painter.fillPath(path, QColor(TOKENS.surface_raised))
+                painter.setPen(QPen(_alpha(TOKENS.accent_bright, 70), 1.0))
             else:
                 painter.fillPath(path, QColor(TOKENS.surface_raised))
                 painter.setPen(QPen(QColor(255, 255, 255, 20), 1.0))
@@ -263,14 +287,14 @@ class MessageDelegate(QStyledItemDelegate):
                 painter.drawRoundedRect(bubble.adjusted(-3, -3, 3, 3), RADIUS + 3, RADIUS + 3)
 
             text_x = bubble.left() + PAD_X
-            if not user:
+            if nova:
                 icon = resources.icon("info", TOKENS.accent_bright).pixmap(
                     QSize(round(ICON), round(ICON)), self._view.devicePixelRatioF()
                 )
                 icon_rect = QRectF(text_x, bubble.top() + PAD_Y + 1, ICON, ICON)
                 painter.drawPixmap(icon_rect, icon, QRectF(icon.rect()))
                 text_x += ICON + ICON_GAP
-            painter.setPen(QColor(TOKENS.text if user else TOKENS.text_muted))
+            painter.setPen(QColor(TOKENS.text_muted if nova else TOKENS.text))
             laid.layout.draw(painter, QPointF(text_x, bubble.top() + PAD_Y))
         finally:
             painter.restore()
@@ -296,7 +320,8 @@ class ChatView(QListView):
         self.setItemDelegate(self.delegate)
         self.setAccessibleName("Conversation")
         self.setAccessibleDescription(
-            "Your messages and NOVA's notices. Use the arrow keys to move between messages."
+            "Your messages and the replies, each with who wrote it. "
+            "Use the arrow keys to move between messages."
         )
         self.setFrameShape(QListView.Shape.NoFrame)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -317,6 +342,8 @@ class ChatView(QListView):
         self._scroll.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.message_model.rowsInserted.connect(self._on_rows_inserted)
         self.message_model.rowsRemoved.connect(self._on_rows_removed)
+        self.message_model.modelReset.connect(self._on_reset)
+        self.message_model.rows_updated.connect(self._on_rows_updated)
 
     # ------------------------------------------------------------------ scrolling
 
@@ -335,6 +362,24 @@ class ChatView(QListView):
 
     def _on_rows_removed(self, _parent: QModelIndex, _first: int, _last: int) -> None:
         self.delegate.keep_only(self.message_model.message_ids())
+
+    def _on_reset(self) -> None:
+        self.delegate.keep_only(self.message_model.message_ids())
+        self._scroll.stop()
+        QTimer.singleShot(0, self._jump_to_end)
+
+    def _jump_to_end(self) -> None:
+        self.doItemsLayout()
+        self.verticalScrollBar().setValue(self.verticalScrollBar().maximum())
+
+    def _on_rows_updated(self, rows: list[int]) -> None:
+        """A reply grew: its row gets its new size; the view follows it if it was
+        showing the end."""
+        following = self.at_end or self.scrolling
+        for row in rows:
+            self.delegate.sizeHintChanged.emit(self.message_model.index(row, 0))
+        if following:
+            QTimer.singleShot(0, self._jump_to_end)
 
     def scroll_to_end(self) -> None:
         self.doItemsLayout()

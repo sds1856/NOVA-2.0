@@ -18,11 +18,11 @@ from nova.core.redaction import REDACTOR
 from nova.ui import platform
 from nova.ui.contracts import Health, Phase
 from nova.ui.main_window import MainWindow
-from nova.ui.viewmodels.chat import SYSTEM_NOTICE, VOICE_NOTICE
+from nova.ui.viewmodels.chat import VOICE_NOTICE
 from nova.ui.widgets import announce as announce_module
 from nova.ui.widgets.pages import PlaceholderPage
 from tests.gui.fakes import FakeBackend
-from tests.gui.test_chat import send
+from tests.gui.test_chat import answer, send
 from tests.gui.test_settings import real_backend, start
 from tests.ui.test_status_panel_model import all_services, running
 
@@ -99,7 +99,11 @@ def shortcut(window: MainWindow, number: int) -> None:
 @pytest.mark.parametrize(
     ("number", "first", "order"),
     [
-        (1, "Message", ["System status details", "Chat", VOICE, "Message"]),
+        (
+            1,
+            "Message",
+            ["System status details", "Chat", "New chat", "Conversation history", VOICE, "Message"],
+        ),
         (2, "Memory", ["System status details", "Memory", "Memory"]),
         (3, "Skills", ["System status details", "Skills", "Skills"]),
         (
@@ -254,12 +258,13 @@ def test_escape_closes_the_status_drawer_and_returns_focus(qapp: QApplication) -
 # ---------------------------------------------------------------- announcements
 
 
-def test_the_ai_notice_is_announced_once_per_conversation(
+def test_a_finished_reply_is_announced_once_with_who_wrote_it(
     window: MainWindow, announced: list[tuple[str, bool]]
 ) -> None:
-    send(window.chat_page, "one")
-    send(window.chat_page, "two")
-    assert announced.count((SYSTEM_NOTICE, False)) == 1
+    send(window.chat_page, "one", then_idle=False)
+    answer(window.chat_page, "Hel", "lo")
+    assert announced.count(("Alpha AI: Hello", False)) == 1
+    assert ("Alpha AI is writing...", False) in announced
 
 
 def test_hints_are_announced(window: MainWindow, announced: list[tuple[str, bool]]) -> None:

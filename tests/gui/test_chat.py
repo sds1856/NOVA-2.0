@@ -1,4 +1,8 @@
-"""The Chat page (M4.6): input bar, conversation, honest notices, keyboard, repaints."""
+"""The Chat page (M4.6, M7.4): input bar, conversation, replies with who wrote them,
+Stop and Retry, saved conversations, keyboard, repaints.
+
+The backend is a scripted fake: a reply exists only when a test plays it (``answer``),
+so these tests also show that the window never makes one up."""
 
 from __future__ import annotations
 
@@ -14,38 +18,26 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from nova.ui import platform
+from nova.ui.contracts import ChatMessageView, ChatUpdate, ChatUpdateKind
 from nova.ui.main_window import MainWindow
 from nova.ui.theme import TOKENS
 from nova.ui.viewmodels.chat import (
     MAX_MESSAGE_CHARS,
-    SYSTEM_NOTICE,
+    NOVA_LABEL,
     VOICE_NOTICE,
     ChatViewModel,
     Sender,
+    ai_notice,
     too_long_notice,
 )
 from nova.ui.widgets.chat_view import MESSAGE_ROLE, ChatView
 from nova.ui.widgets.input_bar import MAX_LINES, SEND_LABEL, VOICE_LABEL
 from nova.ui.widgets.pages import COLUMN_MAX, KEY_HINT, ORB_COMPACT, ChatPage
-from tests.gui.fakes import FakeBackend
+from tests.gui.fakes import FAKE_PROVIDERS, FakeBackend
 from tests.ui.snapshots import snapshot
 
 ENTER = Qt.Key.Key_Return
 SHIFT = Qt.KeyboardModifier.ShiftModifier
-
-
-class RecordingBackend(FakeBackend):
-    """Records every call the UI makes, to prove the chat never reaches the backend."""
-
-    def __init__(self) -> None:
-        super().__init__(snapshot())
-        self.calls: list[str] = []
-
-    def __getattribute__(self, name: str) -> object:
-        value = super().__getattribute__(name)
-        if not name.startswith("_") and callable(value) and name not in {"publish"}:
-            super().__getattribute__("calls").append(name)
-        return value
 
 
 def make_window(
@@ -89,10 +81,60 @@ def users(page: ChatPage) -> list[str]:
     return [m.text for m in page.chat.messages if m.sender is Sender.USER]
 
 
-def send(page: ChatPage, text: str) -> None:
+def backend_of(page: ChatPage) -> FakeBackend:
+    backend = page._backend  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(backend, FakeBackend)
+    return backend
+
+
+def finish(page: ChatPage) -> None:
+    """The backend says no reply is on its way any more (as after an answer)."""
+    cid = page.chat.conversation_id
+    if cid is not None:
+        backend_of(page).publish_chat(ChatUpdate(ChatUpdateKind.IDLE, cid))
+    QApplication.processEvents()
+
+
+def send(page: ChatPage, text: str, *, then_idle: bool = True) -> None:
     page.input_bar.editor.setPlainText(text)
     QTest.keyClick(page.input_bar.editor, ENTER)
     QApplication.processEvents()
+    if then_idle:
+        finish(page)
+
+
+_ids = iter(range(10_000, 20_000))
+
+
+def answer(
+    page: ChatPage,
+    *parts: str,
+    writer: str = "Alpha AI",
+    role: str = "assistant",
+    state: str = "complete",
+    error: str = "",
+) -> int:
+    """Play a reply arriving in pieces, as the real backend delivers it."""
+    backend = backend_of(page)
+    cid = page.chat.conversation_id
+    assert cid is not None
+    mid = next(_ids)
+    pid = None if role == "nova" else "alpha"
+
+    def view(text: str, now: str) -> ChatMessageView:
+        return ChatMessageView(mid, role, writer, text, now, pid)  # type: ignore[arg-type]
+
+    backend.replying.add(cid)
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_STARTED, cid, view("", "streaming")))
+    text = ""
+    for part in parts:
+        text += part
+        backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_TEXT, cid, view(text, "streaming")))
+        QApplication.processEvents()
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_FINISHED, cid, view(text, state), error))
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.IDLE, cid))
+    QApplication.processEvents()
+    return mid
 
 
 # ---------------------------------------------------------------- Enter, Shift+Enter, empty
@@ -178,30 +220,40 @@ def test_a_message_over_the_limit_is_kept_and_explained(page: ChatPage) -> None:
     assert page.hint.text() == too_long_notice(text)
 
 
-# ---------------------------------------------------------------- rendering and the notice
+# ---------------------------------------------------------------- rendering and replies
 
 
-def test_before_the_first_message_the_notice_is_shown(page: ChatPage) -> None:
+def test_before_the_first_message_the_ai_notice_is_shown(page: ChatPage) -> None:
     assert page.empty_notice.isVisible()
-    assert page.empty_notice.label.text() == SYSTEM_NOTICE
+    assert page.empty_notice.label.text() == ai_notice(FAKE_PROVIDERS)
+    assert "Alpha AI" in page.empty_notice.label.text()
     assert not page.conversation.isVisible()
     assert not page.compact
 
 
-def test_a_sent_message_is_rendered_with_the_notice_after_it(page: ChatPage) -> None:
+def test_without_ai_services_the_notice_says_so(window: MainWindow) -> None:
+    from dataclasses import replace
+
+    backend = backend_of(window.chat_page)
+    backend.provider_view = replace(FAKE_PROVIDERS, providers=(FAKE_PROVIDERS.providers[1],))
+    window.apply_status(snapshot())
+    assert "No AI service is set up" in window.chat_page.empty_notice.label.text()
+
+
+def test_a_sent_message_is_rendered_and_goes_to_the_backend(page: ChatPage) -> None:
     send(page, "Hello NOVA")
+    assert backend_of(page).sent == [(page.chat.conversation_id, "Hello NOVA")]
     model = page.conversation.message_model
-    assert model.rowCount() == 2
-    first, second = model.index(0, 0), model.index(1, 0)
+    assert model.rowCount() == 1
+    first = model.index(0, 0)
     assert first.data(Qt.ItemDataRole.DisplayRole) == "Hello NOVA"
-    assert second.data(Qt.ItemDataRole.DisplayRole) == SYSTEM_NOTICE
-    assert second.data(MESSAGE_ROLE).sender is Sender.SYSTEM
     assert str(first.data(Qt.ItemDataRole.AccessibleTextRole)).startswith("You, ")
     assert str(first.data(Qt.ItemDataRole.AccessibleTextRole)).endswith(": Hello NOVA")
     assert page.conversation.isVisible()
     assert not page.empty_notice.isVisible()
     assert page.compact
     assert page.orb.maximumWidth() == ORB_COMPACT
+    assert page.conversation_bar.title.full_text == "Hello NOVA"
     # Really painted: the crimson bubble with light text on it.
     image = page.conversation.viewport().grab().toImage()
     rect = page.conversation.visualRect(first)
@@ -214,14 +266,145 @@ def test_a_sent_message_is_rendered_with_the_notice_after_it(page: ChatPage) -> 
     assert any(color.lightness() > 150 for color in colors)
 
 
-def test_the_notice_is_shown_once_per_conversation(page: ChatPage) -> None:
-    for text in ("one", "two", "three"):
-        send(page, text)
-    texts = [m.text for m in page.chat.messages]
-    assert texts == ["one", SYSTEM_NOTICE, "two", "three"]
+def test_a_reply_streams_in_and_shows_who_wrote_it(page: ChatPage) -> None:
+    send(page, "Capital of France?", then_idle=False)
+    assert page.reply_bar.isVisible()
+    assert page.reply_bar.stop_button.isVisible()
+    assert page.reply_bar.status.text() == "Waiting for the reply..."
+    backend = backend_of(page)
+    cid = page.chat.conversation_id
+    assert cid is not None
+    started = ChatMessageView(7, "assistant", "Alpha AI", "", "streaming", "alpha")
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_STARTED, cid, started))
+    grown = ChatMessageView(7, "assistant", "Alpha AI", "Par", "streaming", "alpha")
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_TEXT, cid, grown))
+    QApplication.processEvents()
+    assert page.reply_bar.status.text() == "Alpha AI is writing..."
     model = page.conversation.message_model
-    shown = [model.index(row, 0).data() for row in range(model.rowCount())]
-    assert shown.count(SYSTEM_NOTICE) == 1
+    assert model.rowCount() == 2
+    assert "writing" in str(model.index(1, 0).data(Qt.ItemDataRole.AccessibleTextRole))
+    done = ChatMessageView(7, "assistant", "Alpha AI", "Paris", "complete", "alpha")
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_FINISHED, cid, done))
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.IDLE, cid))
+    QApplication.processEvents()
+    assert model.rowCount() == 2  # the reply grew in place
+    assert model.index(1, 0).data() == "Paris"
+    assert str(model.index(1, 0).data(Qt.ItemDataRole.AccessibleTextRole)).startswith("Alpha AI, ")
+    assert not page.reply_bar.isVisible()  # nothing to stop or retry
+
+
+def test_nova_answers_are_labelled_not_ai(page: ChatPage) -> None:
+    send(page, "hello", then_idle=False)
+    answer(page, "No AI service is set up.", writer="NOVA", role="nova")
+    message = page.conversation.message_model.index(1, 0).data(MESSAGE_ROLE)
+    assert message.sender is Sender.NOVA
+    assert message.sender_label == NOVA_LABEL
+
+
+def test_stop_asks_the_backend_and_retry_answers_again(page: ChatPage) -> None:
+    send(page, "a long question", then_idle=False)
+    QTest.mouseClick(page.reply_bar.stop_button, Qt.MouseButton.LeftButton)
+    backend = backend_of(page)
+    assert backend.stops == [page.chat.conversation_id]
+    answer(page, "Half an", state="stopped")
+    assert page.reply_bar.retry_button.isVisible()
+    assert not page.reply_bar.stop_button.isVisible()
+    assert "stopped" in page.chat.messages[-1].meta_label
+    QTest.mouseClick(page.reply_bar.retry_button, Qt.MouseButton.LeftButton)
+    assert backend.retries == [page.chat.conversation_id]
+    assert page.reply_bar.stop_button.isVisible()
+
+
+def test_a_failure_is_shown_and_can_be_retried(page: ChatPage) -> None:
+    send(page, "question", then_idle=False)
+    answer(
+        page,
+        "The service refused it.",
+        writer="NOVA",
+        role="nova",
+        state="failed",
+        error="The service refused it.",
+    )
+    assert page.hint.text() == "The service refused it."
+    assert page.reply_bar.retry_button.isVisible()
+
+
+def test_a_refused_message_stays_in_the_field_with_the_reason(page: ChatPage) -> None:
+    from nova.ui.contracts import ActionResult
+
+    backend = backend_of(page)
+    backend.send_message = lambda cid, text: ActionResult(False, "Not sent: it looks like a key.")  # type: ignore[method-assign]
+    send(page, "gsk_notarealkey")
+    assert page.input_bar.text == "gsk_notarealkey"
+    assert page.hint.text() == "Not sent: it looks like a key."
+    assert page.chat.messages == ()
+
+
+def test_one_reply_at_a_time(page: ChatPage) -> None:
+    send(page, "first", then_idle=False)
+    send(page, "second", then_idle=False)
+    assert [text for _, text in backend_of(page).sent] == ["first"]
+    assert page.input_bar.text == "second"  # kept, to send when the reply is done
+    assert "still answering" in page.hint.text()
+
+
+# ---------------------------------------------------------------- saved conversations
+
+
+def test_history_menu_opens_a_saved_conversation(page: ChatPage) -> None:
+    backend = backend_of(page)
+    cid = backend.add_conversation(
+        "Trip & plans",
+        ChatMessageView(1, "user", "You", "Where to?"),
+        ChatMessageView(2, "assistant", "Alpha AI", "Rome"),
+    )
+    QTest.mouseClick(page.conversation_bar.history_button, Qt.MouseButton.LeftButton)
+    menu = page.history_menu
+    assert menu is not None
+    assert menu.isVisible()
+    titles = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert titles[0] == "Trip && plans"  # & is shown, never a shortcut marker
+    menu.actions()[0].trigger()
+    menu.close()
+    assert page.chat.conversation_id == cid
+    assert page.conversation_bar.title.full_text == "Trip & plans"
+    assert [m.text for m in page.chat.messages] == ["Where to?", "Rome"]
+
+
+def test_new_chat_keeps_the_old_one_saved(page: ChatPage) -> None:
+    send(page, "first conversation")
+    old = page.chat.conversation_id
+    QTest.mouseClick(page.conversation_bar.new_button, Qt.MouseButton.LeftButton)
+    assert page.chat.messages == ()
+    assert page.empty_notice.isVisible()
+    assert page.input_bar.editor.hasFocus()
+    assert old in backend_of(page).titles
+
+
+def test_delete_this_conversation(page: ChatPage) -> None:
+    send(page, "delete me")
+    cid = page.chat.conversation_id
+    page.delete_current()
+    assert cid not in backend_of(page).titles
+    assert page.chat.messages == ()
+    assert page.hint.text() == "Deleted."
+
+
+def test_delete_all_asks_first_and_cancel_keeps_everything(page: ChatPage) -> None:
+    send(page, "one")
+    QTest.mouseClick(page.conversation_bar.new_button, Qt.MouseButton.LeftButton)
+    send(page, "two")
+    page.ask_delete_all()
+    assert page.confirm_bar.isVisible()
+    assert "Delete all 2 saved conversation(s)?" in page.confirm_bar.question.text()
+    assert page.confirm_bar.cancel_button.hasFocus()  # the safe choice
+    QTest.keyClick(page.confirm_bar.cancel_button, Qt.Key.Key_Space)
+    assert not page.confirm_bar.isVisible()
+    assert len(backend_of(page).titles) == 2
+    page.ask_delete_all()
+    QTest.mouseClick(page.confirm_bar.confirm_button, Qt.MouseButton.LeftButton)
+    assert backend_of(page).titles == {}
+    assert page.chat.messages == ()
 
 
 def test_markup_is_shown_as_typed_never_interpreted(page: ChatPage) -> None:
@@ -242,44 +425,28 @@ def test_long_words_wrap_inside_the_bubble(page: ChatPage) -> None:
     assert laid.text_width < view.viewport().width()
 
 
-def test_no_reply_ever_arrives(page: ChatPage) -> None:
-    send(page, "Are you there?")
+def test_no_reply_is_ever_made_up(page: ChatPage) -> None:
+    send(page, "Are you there?", then_idle=False)
     QTest.qWait(1500)
-    assert [m.sender for m in page.chat.messages] == [Sender.USER, Sender.SYSTEM]
-    assert page.conversation.message_model.rowCount() == 2
+    assert [m.sender for m in page.chat.messages] == [Sender.USER]
+    assert page.conversation.message_model.rowCount() == 1
 
 
-# ---------------------------------------------------------------- memory only, kernel separate
+# ---------------------------------------------------------------- closing
 
 
-def test_the_chat_never_reaches_the_backend(
-    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    backend = RecordingBackend()
-    window = make_window(backend, monkeypatch, reduced=True)
-    try:
-        before = list(backend.calls)
-        send(window.chat_page, "this stays in the window")
-        window.chat_page.input_bar.voice_button.click()
-        QApplication.processEvents()
-        assert backend.calls == before
-    finally:
-        window.close()
-        window.deleteLater()
-    assert "this stays" not in str(backend.window_state)
-
-
-def test_closing_clears_and_a_new_window_starts_empty(
+def test_closing_stops_listening_and_a_new_window_starts_a_new_conversation(
     qapp: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     backend = FakeBackend(snapshot())
     first = make_window(backend, monkeypatch, reduced=True)
-    send(first.chat_page, "forget me")
+    send(first.chat_page, "keep me saved")
     chat = first.chat_page.chat
     first.close()
     QApplication.processEvents()
     assert chat.messages == ()
-    assert first.chat_page.conversation.message_model.rowCount() == 0
+    assert backend.chat_listeners == []  # the bridge unsubscribed
+    assert len(backend.titles) == 1  # the conversation stays saved
     first.deleteLater()
     second = make_window(backend, monkeypatch, reduced=True)
     try:
@@ -288,6 +455,7 @@ def test_closing_clears_and_a_new_window_starts_empty(
     finally:
         second.close()
         second.deleteLater()
+    assert "keep me" not in str(backend.window_state)
 
 
 def test_message_text_is_never_logged(page: ChatPage, caplog: pytest.LogCaptureFixture) -> None:
@@ -302,7 +470,7 @@ def test_message_text_is_never_logged(page: ChatPage, caplog: pytest.LogCaptureF
 
 
 def test_the_voice_button_only_shows_the_notice(qapp: QApplication) -> None:
-    page = ChatPage(hint_ms=60)
+    page = ChatPage(FakeBackend(), hint_ms=60)
     page.resize(900, 700)
     page.show()
     try:
@@ -338,7 +506,11 @@ def test_accessible_names(page: ChatPage) -> None:
     assert page.input_bar.send_button.accessibleName() == SEND_LABEL
     assert page.input_bar.send_button.toolTip() == SEND_LABEL
     assert page.conversation.accessibleName() == "Conversation"
-    assert page.empty_notice.accessibleDescription() == SYSTEM_NOTICE
+    assert page.empty_notice.accessibleDescription() == ai_notice(FAKE_PROVIDERS)
+    assert page.conversation_bar.new_button.accessibleName() == "New chat"
+    assert page.conversation_bar.history_button.accessibleName() == "Conversation history"
+    assert page.reply_bar.stop_button.accessibleName() == "Stop the reply"
+    assert page.reply_bar.retry_button.accessibleName() == "Answer again"
 
 
 def test_tab_order_through_the_input_bar(page: ChatPage) -> None:
@@ -364,14 +536,15 @@ def test_ctrl_1_puts_the_cursor_in_the_message_field(window: MainWindow) -> None
 
 
 def test_arrow_keys_move_through_messages_and_ctrl_c_copies(page: ChatPage) -> None:
-    for text in ("one", "two"):
-        send(page, text)
+    send(page, "one", then_idle=False)
+    answer(page, "reply")
+    send(page, "two")
     view = page.conversation
     view.setFocus(Qt.FocusReason.TabFocusReason)
     assert view.keyboard_focused
     assert view.currentIndex().row() == 2  # the newest message ("two")
     QTest.keyClick(view, Qt.Key.Key_Up)
-    assert view.currentIndex().row() == 1  # the notice
+    assert view.currentIndex().row() == 1  # the reply
     QTest.keyClick(view, Qt.Key.Key_Home)
     assert view.currentIndex().row() == 0
     QTest.keyClick(view, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
@@ -383,7 +556,7 @@ def test_right_click_copy_message(page: ChatPage) -> None:
         send(page, text)
     QGuiApplication.clipboard().clear()
     view = page.conversation
-    view.setCurrentIndex(view.message_model.index(3, 0))
+    view.setCurrentIndex(view.message_model.index(1, 0))
     target = view.visualRect(view.message_model.index(0, 0)).center()
     event = QContextMenuEvent(
         QContextMenuEvent.Reason.Mouse, target, view.viewport().mapToGlobal(target)
@@ -406,7 +579,7 @@ def test_the_menu_key_opens_the_menu_for_the_focused_message(page: ChatPage) -> 
     QGuiApplication.clipboard().clear()
     view = page.conversation
     view.setFocus(Qt.FocusReason.TabFocusReason)
-    view.setCurrentIndex(view.message_model.index(2, 0))  # "second message"
+    view.setCurrentIndex(view.message_model.index(1, 0))  # "second message"
     nowhere = QPoint(-50, -50)  # the Menu key's position is not over any message
     event = QContextMenuEvent(
         QContextMenuEvent.Reason.Keyboard, nowhere, view.viewport().mapToGlobal(nowhere)
@@ -415,7 +588,7 @@ def test_the_menu_key_opens_the_menu_for_the_focused_message(page: ChatPage) -> 
     menu = view.context_menu
     assert menu is not None
     assert menu.isVisible()
-    box = view.visualRect(view.message_model.index(2, 0))
+    box = view.visualRect(view.message_model.index(1, 0))
     top = view.viewport().mapToGlobal(box.topLeft()).y()
     assert top <= menu.pos().y() <= top + box.height()  # next to the focused message
     (action,) = menu.actions()
@@ -494,13 +667,18 @@ def test_scrolling_reuses_text_layouts(page: ChatPage) -> None:
 
 
 def test_dropped_messages_leave_the_view(qapp: QApplication) -> None:
-    chat = ChatViewModel(max_messages=4)
+    backend = FakeBackend()
+    chat = ChatViewModel(backend, max_messages=3)
+    backend.watch_chat(chat.apply)
     view = ChatView(chat)
     view.resize(600, 400)
     view.show()
     try:
         for text in ("one", "two", "three", "four"):
             chat.submit(text)
+            cid = chat.conversation_id
+            assert cid is not None
+            backend.publish_chat(ChatUpdate(ChatUpdateKind.IDLE, cid))
         QApplication.processEvents()
         model = view.message_model
         assert [model.index(row, 0).data() for row in range(model.rowCount())] == [
@@ -582,7 +760,7 @@ def test_the_animated_orb_never_repaints_the_rest_of_the_window(
         window.deleteLater()
 
 
-def test_typing_and_sending_never_repaint_the_orb(page: ChatPage) -> None:
+def test_typing_sending_and_replies_never_repaint_the_orb(page: ChatPage) -> None:
     """Reduced motion (no orb timer): the orb repaints only when its state or size
     changes, never because of the chat."""
     send(page, "first")  # the orb shrinks once, when the conversation starts
@@ -590,6 +768,7 @@ def test_typing_and_sending_never_repaint_the_orb(page: ChatPage) -> None:
     paints = page.orb.paint_count
     type_text(page, "typing a few words")
     QTest.keyClick(page.input_bar.editor, ENTER)
+    answer(page, "a reply ", "arriving ", "in pieces")
     send(page, "and another")
     QApplication.processEvents()
     assert page.orb.paint_count == paints

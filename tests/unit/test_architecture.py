@@ -706,12 +706,26 @@ def test_no_capture_or_input_control_dependencies() -> None:
         assert f'"{name.lower()}' not in pyproject, name
 
 
-# M4.6: the conversation is UI only. Its code may not even see the backend protocol,
-# so no message can reach the kernel, storage, a log file or the network.
+# M7.4 (was M4.6): the conversation reaches NOVA only through the UI contracts (the
+# backend saves and answers messages on the kernel thread). Its code never logs, opens
+# a database or touches the network itself, so message text cannot leak from here.
 CHAT_FILES = (
     UI_DIR / "viewmodels" / "chat.py",
     UI_DIR / "widgets" / "chat_view.py",
     UI_DIR / "widgets" / "input_bar.py",
+)
+CHAT_FORBIDDEN = (
+    "logging",
+    "sqlite3",
+    "socket",
+    "ssl",
+    "urllib",
+    "http",
+    "httpx",
+    "nova.core",
+    "nova.ai",
+    "nova.runtime",
+    "nova.ui.status_bridge",
 )
 
 
@@ -719,11 +733,11 @@ def chat_isolation_violations(source: str, package: str) -> list[str]:
     return [
         f"line {line}: {name}"
         for line, name in resolved_imports(source, package)
-        if _starts(name, ("nova.ui.contracts", "logging", "sqlite3", "socket", "urllib", "http"))
+        if _starts(name, CHAT_FORBIDDEN)
     ]
 
 
-def test_the_chat_cannot_reach_the_backend() -> None:
+def test_the_chat_reaches_nova_only_through_the_contracts() -> None:
     assert all(path.is_file() for path in CHAT_FILES)
     assert not _violations(list(CHAT_FILES), chat_isolation_violations)
 
@@ -731,11 +745,13 @@ def test_the_chat_cannot_reach_the_backend() -> None:
 @pytest.mark.parametrize(
     "snippet",
     [
-        "from nova.ui.contracts import Backend",
-        "from ..contracts import Backend",
         "import logging",
         "import sqlite3",
+        "import httpx",
         "from urllib.request import urlopen",
+        "from nova.runtime.chat_runtime import ChatRuntime",
+        "from nova.core.storage import Storage",
+        "from nova.ai.chat import ChatEngine",
     ],
 )
 def test_chat_isolation_detector_flags(snippet: str) -> None:
@@ -744,7 +760,8 @@ def test_chat_isolation_detector_flags(snippet: str) -> None:
 
 def test_chat_isolation_detector_allows_ui_imports() -> None:
     assert not chat_isolation_violations(
-        "from nova.ui.theme import TOKENS\nfrom nova.ui.viewmodels.chat import check",
+        "from nova.ui.theme import TOKENS\nfrom nova.ui.viewmodels.chat import check\n"
+        "from nova.ui.contracts import ChatUpdate",
         "nova.ui.widgets",
     )
 

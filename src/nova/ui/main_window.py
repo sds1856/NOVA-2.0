@@ -97,7 +97,7 @@ class MainWindow(QMainWindow):
         column.setSpacing(12)
         self.header = Header(content)
         self.stack = QStackedWidget(content)
-        self.chat_page = ChatPage(self.stack)
+        self.chat_page = ChatPage(backend, self.stack)
         self.settings_page = SettingsPage(backend, self.stack)
         self.pages: dict[str, QWidget] = {
             "chat": self.chat_page,
@@ -337,7 +337,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API
         self.save_geometry()
-        self.chat_page.chat.clear()  # the conversation is never kept
+        self.chat_page.shutdown()  # stop listening; the history stays saved
         event.accept()  # closing quits NOVA; it never hides to the tray
         self.closed.emit()
         super().closeEvent(event)

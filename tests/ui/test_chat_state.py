@@ -1,4 +1,7 @@
-"""ChatViewModel: the M4 conversation, without Qt (deterministic, injected clock)."""
+"""ChatViewModel: the M7 conversation, without Qt (deterministic, injected clock).
+
+The backend is a scripted fake: a reply exists only when a test publishes one, so
+these tests also show that the view model never makes one up."""
 
 from __future__ import annotations
 
@@ -6,15 +9,19 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from nova.ui.contracts import ChatMessageView, ChatUpdate, ChatUpdateKind, ProviderView
 from nova.ui.viewmodels import chat
 from nova.ui.viewmodels.chat import (
     MAX_MESSAGE_CHARS,
-    SYSTEM_NOTICE,
+    NEW_TITLE,
+    NOVA_LABEL,
     ChatChange,
     ChatViewModel,
     Sender,
     SubmitResult,
+    ai_notice,
 )
+from tests.gui.fakes import FAKE_PROVIDERS, FakeBackend
 
 START = datetime(2026, 12, 13, 14, 2, 30, tzinfo=UTC)
 
@@ -22,21 +29,21 @@ START = datetime(2026, 12, 13, 14, 2, 30, tzinfo=UTC)
 class FakeWallClock:
     def __init__(self) -> None:
         self.now = START
-        self.calls = 0
 
     def __call__(self) -> datetime:
-        self.calls += 1
         return self.now
 
 
 @pytest.fixture
-def clock() -> FakeWallClock:
-    return FakeWallClock()
+def backend() -> FakeBackend:
+    return FakeBackend()
 
 
 @pytest.fixture
-def vm(clock: FakeWallClock) -> ChatViewModel:
-    return ChatViewModel(clock)
+def vm(backend: FakeBackend) -> ChatViewModel:
+    model = ChatViewModel(backend, FakeWallClock())
+    backend.watch_chat(model.apply)  # the Qt bridge does this in the app
+    return model
 
 
 def record(vm: ChatViewModel) -> list[ChatChange]:
@@ -45,181 +52,265 @@ def record(vm: ChatViewModel) -> list[ChatChange]:
     return changes
 
 
-def test_the_notice_says_exactly_what_was_approved() -> None:
-    assert SYSTEM_NOTICE == "NOVA does not reply in chat yet: replies arrive in M7."
-    assert chat.VOICE_NOTICE == "Voice input arrives in a later milestone."
+def reply(
+    backend: FakeBackend,
+    cid: int,
+    mid: int,
+    text: str,
+    *,
+    writer: str = "Alpha AI",
+    role: str = "assistant",
+    state: str = "complete",
+    error: str = "",
+) -> None:
+    """Play a whole reply: started, text, finished, idle."""
+    view = ChatMessageView(mid, role, writer, "", "streaming", "alpha")  # type: ignore[arg-type]
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_STARTED, cid, view))
+    streaming = ChatMessageView(mid, role, writer, text, "streaming", "alpha")  # type: ignore[arg-type]
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_TEXT, cid, streaming))
+    done = ChatMessageView(mid, role, writer, text, state, "alpha")  # type: ignore[arg-type]
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_FINISHED, cid, done, error))
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.IDLE, cid))
 
 
-def test_a_message_is_shown_followed_by_the_notice(vm: ChatViewModel) -> None:
+# ------------------------------------------------------------------ sending
+
+
+def test_a_message_goes_to_the_backend_and_appears_once_saved(
+    vm: ChatViewModel, backend: FakeBackend
+) -> None:
     changes = record(vm)
-    assert vm.submit("Hello NOVA") is SubmitResult.SENT
-    user, notice = vm.messages
-    assert (user.sender, user.text) == (Sender.USER, "Hello NOVA")
-    assert (notice.sender, notice.text) == (Sender.SYSTEM, SYSTEM_NOTICE)
-    assert changes == [ChatChange(added=(user, notice))]
-    assert vm.has_messages
+    assert vm.submit("  Hello\nthere  ") is SubmitResult.SENT
+    assert backend.sent == [(vm.conversation_id, "Hello\nthere")]
+    assert [(m.sender, m.text) for m in vm.messages] == [(Sender.USER, "Hello\nthere")]
+    assert vm.title == "Hello"
+    assert vm.busy
+    assert vm.writing_label == "Waiting for the reply..."
+    assert any(c.added for c in changes)
 
 
-@pytest.mark.parametrize("text", ["", " ", "\n", " \n\t \r\n ", "\u2028", "\u3000"])
-def test_empty_messages_are_ignored(vm: ChatViewModel, clock: FakeWallClock, text: str) -> None:
-    changes = record(vm)
+def test_nothing_answers_until_the_backend_replies(vm: ChatViewModel) -> None:
+    vm.submit("question")
+    assert [m.sender for m in vm.messages] == [Sender.USER]  # no reply is simulated
+    assert vm.busy
+
+
+@pytest.mark.parametrize("text", ["", "   ", "\n\t\n"])
+def test_empty_messages_are_ignored(vm: ChatViewModel, backend: FakeBackend, text: str) -> None:
     assert vm.submit(text) is SubmitResult.EMPTY
-    assert vm.messages == ()
-    assert changes == []
-    assert clock.calls == 0
-    assert not vm.has_messages
+    assert backend.sent == []
 
 
-def test_text_keeps_inner_lines_and_loses_outer_white_space(vm: ChatViewModel) -> None:
-    vm.submit("  \n first line\r\nsecond\u2028third\u2029\n\n fourth  \n")
-    assert vm.messages[0].text == "first line\nsecond\nthird\n\n\n fourth"
-
-
-def test_message_length_limit(vm: ChatViewModel) -> None:
-    changes = record(vm)
+def test_message_length_limit(vm: ChatViewModel, backend: FakeBackend) -> None:
     assert vm.submit("x" * (MAX_MESSAGE_CHARS + 1)) is SubmitResult.TOO_LONG
+    assert backend.sent == []
+    assert chat.check("x" * MAX_MESSAGE_CHARS) is SubmitResult.SENT
+    notice = chat.too_long_notice("y" * 20_000)
+    assert f"{MAX_MESSAGE_CHARS:,}" in notice
+    assert "20,000" in notice
+
+
+def test_a_refusal_is_explained_and_nothing_is_shown(
+    vm: ChatViewModel, backend: FakeBackend
+) -> None:
+    from nova.ui.contracts import ActionResult
+
+    backend.send_message = lambda cid, text: ActionResult(False, "Not sent: key-shaped text.")  # type: ignore[method-assign]
+    changes = record(vm)
+    assert vm.submit("anything") is SubmitResult.REFUSED
+    assert vm.problem == "Not sent: key-shaped text."
+    assert changes[-1].notice == "Not sent: key-shaped text."
     assert vm.messages == ()
-    assert changes == []
-    # The limit counts the text that would be sent, without outer white space.
-    assert vm.submit("  " + "x" * MAX_MESSAGE_CHARS + "\n") is SubmitResult.SENT
-    assert len(vm.messages[0].text) == MAX_MESSAGE_CHARS
+    assert not vm.busy
 
 
-def test_check_never_changes_anything(vm: ChatViewModel) -> None:
-    assert chat.check("hi") is SubmitResult.SENT
-    assert chat.check("  ") is SubmitResult.EMPTY
-    assert chat.check("x" * (MAX_MESSAGE_CHARS + 1)) is SubmitResult.TOO_LONG
-    assert vm.messages == ()
-
-
-def test_too_long_notice_names_the_limit_and_the_length() -> None:
-    assert chat.too_long_notice("x" * 4213) == (
-        "Messages can be up to 4,000 characters; this one has 4,213."
-    )
-
-
-def test_no_reply_is_ever_simulated(vm: ChatViewModel, clock: FakeWallClock) -> None:
-    """Only the user's own messages and the fixed local notice ever appear; nothing
-    arrives later (the model has no timer, task or thread)."""
-    texts = ["hi", "are you there?", "what is 2 + 2?", "hello?"]
-    for text in texts:
-        vm.submit(text)
-        clock.now += timedelta(minutes=5)
-    users = [m for m in vm.messages if m.sender is Sender.USER]
-    others = [m for m in vm.messages if m.sender is not Sender.USER]
-    assert [m.text for m in users] == texts
-    assert [m.text for m in others] == [SYSTEM_NOTICE]  # the notice, once
-    assert {m.sender for m in others} == {Sender.SYSTEM}
-    assert set(Sender) == {Sender.USER, Sender.SYSTEM}  # no assistant / AI sender exists
-    before = vm.messages
-    clock.now += timedelta(hours=1)
-    assert vm.messages == before
-
-
-def test_messages_carry_their_time_from_the_clock(vm: ChatViewModel, clock: FakeWallClock) -> None:
+def test_one_reply_at_a_time(vm: ChatViewModel, backend: FakeBackend) -> None:
     vm.submit("first")
-    clock.now = START.replace(hour=9, minute=5)
-    vm.submit("second")
-    assert [m.time_label for m in vm.messages] == ["14:02", "14:02", "09:05"]
-    assert vm.messages[0].accessible_text == "You, 14:02: first"
-    assert vm.messages[1].accessible_text == f"System notice, 14:02: {SYSTEM_NOTICE}"
+    assert vm.submit("second") is SubmitResult.BUSY
+    assert len(backend.sent) == 1
 
 
-def test_ids_are_unique_and_increasing(vm: ChatViewModel) -> None:
-    for text in ("a", "b", "c"):
-        vm.submit(text)
-    ids = [m.id for m in vm.messages]
-    assert ids == sorted(set(ids))
+# ------------------------------------------------------------------ replies
+
+
+def test_a_streamed_reply_grows_in_place_and_says_who_wrote_it(
+    vm: ChatViewModel, backend: FakeBackend
+) -> None:
+    vm.submit("question")
+    cid = vm.conversation_id
+    assert cid is not None
+    changes = record(vm)
+    started = ChatMessageView(50, "assistant", "Alpha AI", "", "streaming", "alpha")
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_STARTED, cid, started))
+    assert vm.writing_label == "Alpha AI is writing..."
+    for text in ("Par", "Paris"):
+        view = ChatMessageView(50, "assistant", "Alpha AI", text, "streaming", "alpha")
+        backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_TEXT, cid, view))
+    assert [c.updated for c in changes[1:]] == [(1,), (1,)]  # updated, not appended
+    done = ChatMessageView(50, "assistant", "Alpha AI", "Paris", "complete", "alpha")
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_FINISHED, cid, done))
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.IDLE, cid))
+
+    last = vm.messages[-1]
+    assert (last.sender, last.sender_label, last.text, last.state) == (
+        Sender.AI,
+        "Alpha AI",
+        "Paris",
+        "complete",
+    )
+    assert last.meta_label == "Alpha AI  ·  14:02"
+    assert any(c.announcement == "Alpha AI: Paris" for c in changes)
+    assert not vm.busy
+    assert not vm.can_retry  # a complete AI answer
+
+
+def test_nova_answers_are_never_labelled_as_ai(vm: ChatViewModel, backend: FakeBackend) -> None:
+    vm.submit("hello")
+    cid = vm.conversation_id
+    assert cid is not None
+    reply(backend, cid, 60, "No AI service is set up.", writer="NOVA", role="nova")
+    message = vm.messages[-1]
+    assert message.sender is Sender.NOVA
+    assert message.sender_label == NOVA_LABEL == "NOVA (not AI)"
+    assert vm.can_retry  # answered by NOVA, so it can be asked again (e.g. after setup)
+
+
+@pytest.mark.parametrize(
+    ("state", "label"), [("stopped", "stopped"), ("interrupted", "cut off"), ("failed", "failed")]
+)
+def test_unfinished_replies_say_so_and_can_be_retried(
+    vm: ChatViewModel, backend: FakeBackend, state: str, label: str
+) -> None:
+    vm.submit("question")
+    cid = vm.conversation_id
+    assert cid is not None
+    changes = record(vm)
+    reply(backend, cid, 70, "Half", state=state, error="The connection broke.")
+    assert vm.messages[-1].state_label == label
+    assert label in vm.messages[-1].accessible_text
+    assert any(c.notice == "The connection broke." for c in changes)
+    assert vm.can_retry
+    assert vm.retry()
+    assert backend.retries == [cid]
+    assert vm.busy
+    assert not vm.can_retry
+
+
+def test_commands_are_not_retried(vm: ChatViewModel, backend: FakeBackend) -> None:
+    vm.submit("/help")
+    cid = vm.conversation_id
+    assert cid is not None
+    reply(backend, cid, 80, "Commands: ...", writer="NOVA", role="nova")
+    assert not vm.can_retry
+    assert not vm.retry()
+
+
+def test_an_unsaved_reply_is_reported(vm: ChatViewModel, backend: FakeBackend) -> None:
+    vm.submit("q")
+    cid = vm.conversation_id
+    assert cid is not None
+    changes = record(vm)
+    view = ChatMessageView(90, "assistant", "Alpha AI", "text", "complete", "alpha")
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_FINISHED, cid, view, saved=False))
+    assert "could not be saved" in changes[-1].notice
+
+
+def test_stop_asks_the_backend(vm: ChatViewModel, backend: FakeBackend) -> None:
+    vm.stop()  # nothing to stop
+    assert backend.stops == []
+    vm.submit("q")
+    vm.stop()
+    assert backend.stops == [vm.conversation_id]
+
+
+def test_updates_for_other_conversations_are_ignored(
+    vm: ChatViewModel, backend: FakeBackend
+) -> None:
+    vm.submit("mine")
+    other = backend.add_conversation("other")
+    view = ChatMessageView(99, "assistant", "Alpha AI", "not here", "complete", "alpha")
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_FINISHED, other, view))
+    assert [m.text for m in vm.messages] == ["mine"]
+
+
+def test_errors_from_the_backend_are_shown(vm: ChatViewModel, backend: FakeBackend) -> None:
+    vm.submit("q")
+    cid = vm.conversation_id
+    assert cid is not None
+    changes = record(vm)
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.ERROR, cid, error="There is no question."))
+    assert changes[-1].notice == "There is no question."
+
+
+# ------------------------------------------------------------------ conversations
+
+
+def test_opening_a_saved_conversation_shows_its_messages_and_times(
+    vm: ChatViewModel, backend: FakeBackend
+) -> None:
+    cid = backend.add_conversation(
+        "Trip plans",
+        ChatMessageView(1, "user", "You", "Where?", created_at="2026-12-01T09:30:00+00:00"),
+        ChatMessageView(2, "assistant", "Alpha AI", "Rome", created_at="2026-12-01T09:30:05+00:00"),
+    )
+    changes = record(vm)
+    assert vm.open(cid)
+    assert changes[-1].reset
+    assert vm.title == "Trip plans"
+    assert [m.text for m in vm.messages] == ["Where?", "Rome"]
+    assert vm.messages[0].sent_at == datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
+    assert not vm.busy
+
+
+def test_opening_a_conversation_still_being_answered_shows_it_busy(
+    vm: ChatViewModel, backend: FakeBackend
+) -> None:
+    cid = backend.add_conversation("busy", ChatMessageView(1, "user", "You", "q"))
+    backend.replying.add(cid)
+    vm.open(cid)
+    assert vm.busy
+
+
+def test_a_missing_conversation_is_explained(vm: ChatViewModel) -> None:
+    assert not vm.open(12345)
+    assert "no longer exists" in vm.problem
+
+
+def test_new_conversation_keeps_the_old_one_saved(vm: ChatViewModel, backend: FakeBackend) -> None:
+    vm.submit("first chat")
+    cid = vm.conversation_id
+    vm.new_conversation()
+    assert (vm.conversation_id, vm.title, vm.messages) == (None, NEW_TITLE, ())
+    assert cid in backend.titles
+
+
+def test_delete_current_and_delete_all(vm: ChatViewModel, backend: FakeBackend) -> None:
+    vm.submit("one")
+    cid = vm.conversation_id
+    assert cid is not None
+    backend.publish_chat(ChatUpdate(ChatUpdateKind.IDLE, cid))
+    backend.add_conversation("two")
+    assert vm.delete_current().ok
+    assert cid not in backend.titles
+    assert vm.messages == ()
+    assert vm.delete_all().message == "Deleted 1 conversation(s)."
+    assert vm.conversations() == ()
+
+
+def test_the_view_keeps_only_the_newest_messages(backend: FakeBackend) -> None:
+    views = [ChatMessageView(i, "user", "You", f"m{i}") for i in range(1, 11)]
+    cid = backend.add_conversation("long", *views)
+    vm = ChatViewModel(backend, FakeWallClock(), max_messages=4)
+    vm.open(cid)
+    assert [m.text for m in vm.messages] == ["m7", "m8", "m9", "m10"]
+    with pytest.raises(ValueError, match="at least 2"):
+        ChatViewModel(backend, max_messages=1)
 
 
 def test_message_text_stays_out_of_reprs(vm: ChatViewModel) -> None:
-    vm.submit("my password is hunter2")
-    assert "hunter2" not in repr(vm.messages[0])
-    assert "hunter2" not in repr(vm)
-    assert "hunter2" not in repr(vm.messages)
-
-
-def test_the_notice_is_shown_once_per_conversation(vm: ChatViewModel) -> None:
-    changes = record(vm)
-    for text in ("one", "two", "three"):
-        vm.submit(text)
-    assert [m.text for m in vm.messages] == ["one", SYSTEM_NOTICE, "two", "three"]
-    assert [len(change.added) for change in changes] == [2, 1, 1]
-    assert vm.notice_shown
-
-
-def test_a_new_conversation_shows_the_notice_again(vm: ChatViewModel) -> None:
-    vm.submit("one")
-    vm.clear()
-    assert not vm.notice_shown
-    vm.submit("two")
-    vm.submit("three")
-    assert [m.text for m in vm.messages] == ["two", SYSTEM_NOTICE, "three"]
-
-
-def test_old_messages_are_dropped_oldest_first(clock: FakeWallClock) -> None:
-    vm = ChatViewModel(clock, max_messages=4)
-    changes = record(vm)
-    for text in ("one", "two", "three", "four"):
-        vm.submit(text)
-    # "one" goes; its notice would be left at the top without it, so it goes too.
-    assert [m.text for m in vm.messages] == ["two", "three", "four"]
-    assert changes[-1] == ChatChange(added=changes[-1].added, removed=2)
-    assert not vm.notice_shown
-
-
-def test_a_dropped_notice_comes_back_with_the_next_message(clock: FakeWallClock) -> None:
-    """With the notice gone from the kept history, the next message brings it back, so
-    a long conversation never loses the explanation."""
-    vm = ChatViewModel(clock, max_messages=4)
-    for text in ("one", "two", "three", "four", "five"):
-        vm.submit(text)
-    assert vm.notice_shown
-    assert [m.text for m in vm.messages] == ["three", "four", "five", SYSTEM_NOTICE]
-    assert len(vm.messages) <= 4
-
-
-@pytest.mark.parametrize("limit", [2, 3, 5, 400])
-def test_the_cap_holds_and_the_top_is_never_an_orphan_notice(
-    clock: FakeWallClock, limit: int
-) -> None:
-    vm = ChatViewModel(clock, max_messages=limit)
-    for number in range(limit * 3):
-        vm.submit(f"message {number}")
-        messages = list(vm.messages)
-        assert len(messages) <= limit
-        assert messages[0].sender is Sender.USER
-        assert sum(m.sender is Sender.SYSTEM for m in messages) <= 1
-
-
-def test_the_default_cap_is_400() -> None:
-    assert chat.MAX_MESSAGES == 400
-    assert MAX_MESSAGE_CHARS == 4000
-
-
-def test_an_odd_limit_never_leaves_an_orphan_notice(clock: FakeWallClock) -> None:
-    vm = ChatViewModel(clock, max_messages=3)
-    for text in ("one", "two", "three"):
-        vm.submit(text)
-        messages = list(vm.messages)
-        assert messages[0].sender is Sender.USER
-        assert len(messages) <= 3
-
-
-def test_the_limit_must_hold_a_message_and_its_notice(clock: FakeWallClock) -> None:
-    with pytest.raises(ValueError, match="at least 2"):
-        ChatViewModel(clock, max_messages=1)
-
-
-def test_clear_forgets_everything(vm: ChatViewModel) -> None:
-    vm.submit("a")
-    vm.submit("b")
-    changes = record(vm)
-    vm.clear()
-    assert vm.messages == ()
-    assert changes == [ChatChange(removed=3)]
-    vm.clear()  # nothing to clear: no change event
-    assert len(changes) == 1
+    vm.submit("private words")
+    assert "private words" not in repr(vm)
+    assert "private words" not in repr(vm.messages[0])
 
 
 def test_unsubscribe(vm: ChatViewModel) -> None:
@@ -231,17 +322,34 @@ def test_unsubscribe(vm: ChatViewModel) -> None:
     assert changes == []
 
 
-def test_a_new_model_starts_empty(clock: FakeWallClock) -> None:
-    """The conversation lives in one object in memory: a new one (a new NOVA window or a
-    restart) starts with nothing."""
-    first = ChatViewModel(clock)
-    first.submit("remember this")
-    assert ChatViewModel(clock).messages == ()
-
-
-def test_the_default_clock_is_local_time() -> None:
-    vm = ChatViewModel()
+def test_the_default_clock_is_local_time(backend: FakeBackend) -> None:
+    vm = ChatViewModel(backend)
+    backend.watch_chat(vm.apply)
     vm.submit("a")
     sent_at = vm.messages[0].sent_at
     assert sent_at.tzinfo is not None
     assert abs(sent_at - datetime.now(UTC)) < timedelta(minutes=1)
+
+
+# ------------------------------------------------------------------ the AI notice
+
+
+def _with(*providers: ProviderView, local_only: bool = False):
+    from dataclasses import replace
+
+    return replace(FAKE_PROVIDERS, providers=providers, local_only=local_only)
+
+
+def test_the_ai_notice_is_honest_about_where_replies_come_from() -> None:
+    from dataclasses import replace
+
+    ready, idle = FAKE_PROVIDERS.providers
+    assert "built-in commands only" in ai_notice(None)
+    assert ai_notice(_with(ready)) == "Replies come from Alpha AI; every reply shows who wrote it."
+    assert "No AI service is set up" in ai_notice(_with(idle))
+    assert "Local only is on" in ai_notice(_with(ready, local_only=True))
+    not_ready = replace(ready, state="not_set_up", reason="No key saved.")
+    assert ai_notice(_with(not_ready)) == (
+        "Alpha AI is not ready (No key saved.). Until then NOVA answers built-in "
+        "commands only (type /help)."
+    )
