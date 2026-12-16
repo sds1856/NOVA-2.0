@@ -79,9 +79,15 @@ def test_page_buttons_are_radio_buttons_with_the_shown_page_selected(
     assert element["isSelected"] == ("True" if name == "Settings" else "False"), element
 
 
-def test_no_control_but_the_tray_switch_is_a_check_box(report: dict[str, object]) -> None:
+def test_only_the_switches_are_check_boxes(report: dict[str, object]) -> None:
+    # The tray switch and one "Use <service>" switch per AI service (the probe's
+    # backend lists two scripted services); nothing else may read as a check box.
     boxes = [e for e in elements(report) if e.get("controlType") == "CheckBox"]
-    assert [(e["className"], e["name"]) for e in boxes] == [("ToggleSwitch", "Tray icon")]
+    assert [(e["className"], e["name"]) for e in boxes] == [
+        ("ToggleSwitch", "Tray icon"),
+        ("ToggleSwitch", "Use Alpha AI"),
+        ("ToggleSwitch", "Use Beta AI"),
+    ]
 
 
 def test_selecting_through_ui_automation_changes_nova_like_a_click(
