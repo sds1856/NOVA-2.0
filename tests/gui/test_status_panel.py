@@ -105,11 +105,11 @@ def test_the_panel_shows_every_field_of_a_snapshot(panel: StatusPanel) -> None:
 
 
 def test_problems_show_their_reason_and_ok_details_are_tooltips(panel: StatusPanel) -> None:
-    from tests.ui.test_status_panel_model import seven
+    from tests.ui.test_status_panel_model import all_services
 
     snap = running(
         overall=Health.DEGRADED,
-        services=seven(secrets=(Health.DEGRADED, "Credential Manager locked")),
+        services=all_services(secrets=(Health.DEGRADED, "Credential Manager locked")),
     )
     panel.apply_status(snap)
     secrets = panel.row("service:secrets")
@@ -124,13 +124,13 @@ def test_problems_show_their_reason_and_ok_details_are_tooltips(panel: StatusPan
 
 
 def test_error_state(panel: StatusPanel) -> None:
-    from tests.ui.test_status_panel_model import seven
+    from tests.ui.test_status_panel_model import all_services
 
     snap = running(
         phase=Phase.FAILED,
         overall=Health.FAILED,
         kernel=None,
-        services=seven(kernel=(Health.FAILED, "start-up failed")),
+        services=all_services(kernel=(Health.FAILED, "start-up failed")),
     )
     panel.apply_status(snap)
     assert panel.headline.text() == "Kernel failed"
@@ -157,15 +157,15 @@ def test_module_problems_dropped_events_and_offline_network(panel: StatusPanel) 
 
 def test_an_extra_service_gets_a_row_and_loses_it_again(panel: StatusPanel) -> None:
     from nova.ui.contracts import ServiceStatus
-    from tests.ui.test_status_panel_model import seven
+    from tests.ui.test_status_panel_model import all_services
 
-    panel.apply_status(running(services=(*seven(), ServiceStatus("voice", Health.OK, ""))))
+    panel.apply_status(running(services=(*all_services(), ServiceStatus("voice", Health.OK, ""))))
     assert panel.row("service:voice").value.text() == "OK"
-    panel.apply_status(running(services=seven(), sequence=2))
+    panel.apply_status(running(services=all_services(), sequence=2))
     QApplication.processEvents()
     with pytest.raises(KeyError):
         panel.row("service:voice")
-    assert len(panel.sections["services"].rows) == 7
+    assert len(panel.sections["services"].rows) == len(CORE_SERVICES)
 
 
 def test_long_values_wrap_instead_of_being_cut_off(qapp: QApplication) -> None:
@@ -173,10 +173,10 @@ def test_long_values_wrap_instead_of_being_cut_off(qapp: QApplication) -> None:
     widget.resize(288, 900)  # the narrow panel
     widget.show()
     try:
-        from tests.ui.test_status_panel_model import seven
+        from tests.ui.test_status_panel_model import all_services
 
         reason = "a very long reason " * 8
-        widget.apply_status(running(services=seven(storage=(Health.DEGRADED, reason))))
+        widget.apply_status(running(services=all_services(storage=(Health.DEGRADED, reason))))
         QApplication.processEvents()
         viewport = widget.scroller.viewport().width()
         assert widget.body.width() <= viewport

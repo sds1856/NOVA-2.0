@@ -108,9 +108,9 @@ Show/Hide and Quit; NOVA is only hidden when the user picks Hide.
 ### The status panel (M4.7)
 
 - `nova.ui.viewmodels.status_panel` (no Qt) maps each snapshot to rows: overall health
-  and phase; the seven core services (config, logging, storage, secrets, connectivity,
-  kernel, modules) always in that order, with "Not reported yet" for one the backend
-  has not reported (never "OK"), and any further service after them; kernel state,
+  and phase; the core services (config, logging, storage, secrets, connectivity,
+  kernel, modules; from M5 also ai) always in that order, with "Not reported yet" for
+  one the backend has not reported (never "OK"), and any further service after them; kernel state,
   active modules (failed or blocked ones named with their reason), event bus, dropped
   events, tasks and workers, kernel warnings; network ("No network traffic" when no
   targets are configured); privacy (`[privacy] local_only`); version and uptime.

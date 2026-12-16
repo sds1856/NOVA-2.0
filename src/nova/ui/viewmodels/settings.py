@@ -97,7 +97,7 @@ LATER = (
         "AI providers and API keys",
         "Not connected",
         Availability.LATER,
-        "The AI layer arrives in M5 and cloud providers in M6. Nothing is sent today.",
+        "Cloud providers arrive in M6, chat replies in M7. Nothing is sent today.",
     ),
     InfoRow("Voice input", "Not available", Availability.LATER, "NOVA never opens a microphone."),
     InfoRow("Memory", "Not available", Availability.LATER, "NOVA does not store memories yet."),

@@ -30,6 +30,7 @@ CORE_SERVICES = (
     ("connectivity", "Connectivity"),
     ("kernel", "Kernel"),
     ("modules", "Modules"),
+    ("ai", "AI"),
 )
 WAITING = "Waiting…"
 NOT_REPORTED = "Not reported yet"
@@ -141,7 +142,7 @@ def _services(snapshot: StatusSnapshot) -> StatusSection:
             continue
         value, tone = HEALTH_TEXT[service.health]
         rows.append(StatusRow(f"service:{name}", label, value, tone, service.reason))
-    for name, service in reported.items():  # anything beyond the seven, in report order
+    for name, service in reported.items():  # anything beyond these, in report order
         value, tone = HEALTH_TEXT[service.health]
         rows.append(StatusRow(f"service:{name}", name, value, tone, service.reason))
     return StatusSection("services", "Services", tuple(rows))

@@ -28,17 +28,18 @@ from nova.ui.viewmodels.status_panel import (
 )
 from tests.ui.snapshots import kernel_status, snapshot
 
-SEVEN = tuple(name for name, _ in CORE_SERVICES)
+ALL_SERVICES = tuple(name for name, _ in CORE_SERVICES)
 
 
-def seven(**overrides: tuple[Health, str]) -> tuple[ServiceStatus, ...]:
+def all_services(**overrides: tuple[Health, str]) -> tuple[ServiceStatus, ...]:
     return tuple(
-        ServiceStatus(name, *overrides.get(name, (Health.OK, f"{name} fine"))) for name in SEVEN
+        ServiceStatus(name, *overrides.get(name, (Health.OK, f"{name} fine")))
+        for name in ALL_SERVICES
     )
 
 
 def running(**changes: object) -> StatusSnapshot:
-    base = replace(snapshot(kernel=kernel_status({"recorder": "RUNNING"})), services=seven())
+    base = replace(snapshot(kernel=kernel_status({"recorder": "RUNNING"})), services=all_services())
     return replace(base, **changes)  # type: ignore[arg-type]
 
 
@@ -86,30 +87,30 @@ def test_starting_without_a_kernel_says_so() -> None:
     for key in ("modules", "events", "dropped", "workers"):
         assert model.row(key).value == NOT_REPORTED
         assert model.row(key).tone is Tone.PENDING
-    for name in SEVEN:
+    for name in ALL_SERVICES:
         assert model.row(f"service:{name}").value == NOT_REPORTED
 
 
 # ---------------------------------------------------------------- services
 
 
-def test_all_seven_services_are_listed_in_order() -> None:
+def test_all_services_are_listed_in_order() -> None:
     model = status_panel_model(running())
     services = next(s for s in model.sections if s.key == "services")
-    assert [r.key for r in services.rows] == [f"service:{name}" for name in SEVEN]
+    assert [r.key for r in services.rows] == [f"service:{name}" for name in ALL_SERVICES]
     assert [r.label for r in services.rows] == [label for _, label in CORE_SERVICES]
-    assert len(services.rows) == 7
+    assert len(services.rows) == 8  # seven core services and the AI layer
 
 
 def test_a_missing_service_is_shown_as_not_reported() -> None:
-    present = tuple(s for s in seven() if s.name != "modules")
+    present = tuple(s for s in all_services() if s.name != "modules")
     model = status_panel_model(running(services=present))
     row = model.row("service:modules")
     assert (row.value, row.tone) == (NOT_REPORTED, Tone.PENDING)
 
 
 def test_an_extra_service_is_listed_after_the_seven() -> None:
-    extra = (*seven(), ServiceStatus("voice", Health.DEGRADED, "not installed"))
+    extra = (*all_services(), ServiceStatus("voice", Health.DEGRADED, "not installed"))
     model = status_panel_model(running(services=extra))
     services = next(s for s in model.sections if s.key == "services")
     assert services.rows[-1] == StatusRow(
@@ -127,7 +128,7 @@ def test_an_extra_service_is_listed_after_the_seven() -> None:
     ],
 )
 def test_service_health_and_reason(health: Health, value: str, tone: Tone) -> None:
-    model = status_panel_model(running(services=seven(storage=(health, "disk is slow"))))
+    model = status_panel_model(running(services=all_services(storage=(health, "disk is slow"))))
     row = model.row("service:storage")
     assert (row.value, row.tone, row.detail) == (value, tone, "disk is slow")
     assert row.accessible_text == f"Storage: {value}. disk is slow"
@@ -333,7 +334,7 @@ def test_a_new_snapshot_with_nothing_new_maps_to_the_same_model() -> None:
 def test_degraded_is_never_shown_as_ok() -> None:
     snap = running(
         overall=Health.DEGRADED,
-        services=seven(secrets=(Health.DEGRADED, "Credential Manager locked")),
+        services=all_services(secrets=(Health.DEGRADED, "Credential Manager locked")),
     )
     model = status_panel_model(snap)
     assert model.row("overall").value == "Degraded"

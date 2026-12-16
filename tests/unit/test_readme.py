@@ -15,10 +15,9 @@ README = REPO / "README.md"
 def test_readme_has_a_single_current_status() -> None:
     text = README.read_text(encoding="utf-8")
     status_lines = [line for line in text.splitlines() if "**Status:**" in line]
-    assert status_lines == [
-        "> **Status:** Phase 01 - Foundation, milestone **M4 (desktop shell)**."
-    ]
+    assert status_lines == ["> **Status:** Phase 01 - Foundation, milestone **M5 (AI layer)**."]
     assert "M3 (kernel)" not in text
+    assert "M4 (desktop shell)" not in text
 
 
 def documents() -> list[Path]:

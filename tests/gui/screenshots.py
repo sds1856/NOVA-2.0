@@ -46,7 +46,7 @@ def main() -> None:
     from nova.ui.contracts import Health, Phase
     from nova.ui.main_window import MainWindow
     from tests.gui.fakes import FakeBackend
-    from tests.ui.test_status_panel_model import running, seven
+    from tests.ui.test_status_panel_model import all_services, running
 
     resources.load_fonts()
     theme.apply_theme(app)
@@ -98,13 +98,13 @@ def main() -> None:
         "booting": running(phase=Phase.STARTING, kernel=None),
         "idle": running(),
         "degraded": running(
-            overall=Health.DEGRADED, services=seven(storage=(Health.DEGRADED, "disk slow"))
+            overall=Health.DEGRADED, services=all_services(storage=(Health.DEGRADED, "disk slow"))
         ),
         "error": running(
             phase=Phase.FAILED,
             overall=Health.FAILED,
             kernel=None,
-            services=seven(kernel=(Health.FAILED, "start-up failed")),
+            services=all_services(kernel=(Health.FAILED, "start-up failed")),
         ),
         "shutting-down": running(phase=Phase.STOPPING),
     }

@@ -46,7 +46,7 @@ def record(vm: ChatViewModel) -> list[ChatChange]:
 
 
 def test_the_notice_says_exactly_what_was_approved() -> None:
-    assert SYSTEM_NOTICE == "NOVA is not connected to an AI yet. AI functionality arrives in M5."
+    assert SYSTEM_NOTICE == "NOVA does not reply in chat yet: replies arrive in M7."
     assert chat.VOICE_NOTICE == "Voice input arrives in a later milestone."
 
 

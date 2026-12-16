@@ -24,7 +24,7 @@ from nova.ui.widgets.pages import PlaceholderPage
 from tests.gui.fakes import FakeBackend
 from tests.gui.test_chat import send
 from tests.gui.test_settings import real_backend, start
-from tests.ui.test_status_panel_model import running, seven
+from tests.ui.test_status_panel_model import all_services, running
 
 TAB = Qt.Key.Key_Tab
 BACKTAB = Qt.Key.Key_Backtab
@@ -293,7 +293,9 @@ def test_a_change_of_health_is_announced_once(
     window.apply_status(running(sequence=5))
     assert announced == []  # nothing changed
     degraded = running(
-        sequence=6, overall=Health.DEGRADED, services=seven(storage=(Health.DEGRADED, "slow"))
+        sequence=6,
+        overall=Health.DEGRADED,
+        services=all_services(storage=(Health.DEGRADED, "slow")),
     )
     window.apply_status(degraded)
     window.apply_status(running(sequence=7, overall=Health.DEGRADED, services=degraded.services))

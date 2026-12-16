@@ -30,7 +30,8 @@ from dataclasses import dataclass
 from typing import Any, NoReturn, TextIO
 
 from nova import __version__
-from nova.core.config import LoadedConfig, load_config
+from nova.ai.service import AIService, create_ai_service
+from nova.core.config import LoadedConfig, NovaSettings, load_config
 from nova.core.connectivity import ConnectivityMonitor, Probe, tcp_probe
 from nova.core.errors import DataPathError, StorageError
 from nova.core.health import HealthReport, ServiceState
@@ -80,6 +81,7 @@ class CoreServices:
     secrets: SecretStore
     connectivity: ConnectivityMonitor
     health: HealthReport
+    ai: AIService
 
     def close(self) -> None:
         try:
@@ -183,9 +185,51 @@ def start_core_services(
     else:
         health.set("connectivity", ServiceState.OK, monitor.describe())
 
+    # -- AI layer (M5: no provider adapters yet, so built-in commands only)
+    ai = _start_ai(settings, storage, monitor)
+    health.set("ai", *ai.health())
+
     for problem in health.problems:
         logger.warning("Service %s is %s: %s", problem.name, problem.state.value, problem.reason)
-    return CoreServices(paths, loaded, log_status, storage, secrets, monitor, health)
+    return CoreServices(paths, loaded, log_status, storage, secrets, monitor, health, ai)
+
+
+def _on_off(value: bool) -> str:
+    return "on" if value else "off"
+
+
+def _start_ai(settings: NovaSettings, storage: Storage, monitor: ConnectivityMonitor) -> AIService:
+    def status() -> list[tuple[str, str]]:
+        return [
+            ("Connectivity", monitor.describe()),
+            ("Database", "in memory (not saved)" if storage.is_in_memory else "saved on this PC"),
+        ]
+
+    def shown_settings() -> list[tuple[str, str]]:
+        return [
+            ("Local only (no cloud AI)", _on_off(settings.privacy.local_only)),
+            ("Connectivity checks", monitor.describe()),
+            ("Reduce motion", settings.ui.reduce_motion),
+            ("Tray icon", _on_off(settings.ui.tray_icon)),
+        ]
+
+    ai = create_ai_service(
+        providers=(),  # cloud adapters arrive in M6, an optional local runtime later
+        local_only=settings.privacy.local_only,
+        connectivity=monitor,
+        store=storage,
+        status=status,
+        settings=shown_settings,
+    )
+    removed = ai.prune_usage()
+    if removed:
+        logger.info("Deleted %d old AI request counts", removed)
+    return ai
+
+
+def refresh_ai_health(services: CoreServices) -> None:
+    """Update the "ai" health entry (provider states change while NOVA runs)."""
+    services.health.set("ai", *services.ai.health())
 
 
 def check_connectivity_once(services: CoreServices) -> None:
@@ -198,6 +242,7 @@ def check_connectivity_once(services: CoreServices) -> None:
         services.health.services["connectivity"].state,
         monitor.describe(),
     )
+    refresh_ai_health(services)
 
 
 def create_kernel(services: CoreServices, modules: Sequence[type[Module]]) -> Kernel:
@@ -331,7 +376,19 @@ def render_diagnostics(services: CoreServices, kernel: Kernel | None = None) -> 
         "",
         "Connectivity",
         f"  state          {services.connectivity.describe()}",
+        "",
+        "AI",
+        f"  local only     {_on_off(services.config.settings.privacy.local_only)}",
     ]
+    providers = services.ai.status()
+    if not providers:
+        lines.append("  providers      (none set up: built-in commands only)")
+    for p in providers:
+        state = p.state.value + (f" - {p.reason}" if p.reason else "")
+        lines.append(f"  provider       {p.display_name} ({p.kind.value}): {state}")
+    lines.append(
+        f"  commands       {', '.join('/' + c for c in services.ai.responder.command_names)}"
+    )
     if kernel is not None:
         lines += render_kernel(kernel)
     lines += [
@@ -701,7 +758,12 @@ def run_gui(
         config_sources=services.config.sources,
         config_problems=(*services.config.errors, *services.config.warnings),
     )
-    host.on_tick = backend.refresh
+
+    def tick() -> None:
+        refresh_ai_health(services)
+        backend.refresh()
+
+    host.on_tick = tick
     signals = _GuiSignals(host)
     signals.install()
     try:

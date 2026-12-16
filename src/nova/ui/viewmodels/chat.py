@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
-SYSTEM_NOTICE = "NOVA is not connected to an AI yet. AI functionality arrives in M5."
+SYSTEM_NOTICE = "NOVA does not reply in chat yet: replies arrive in M7."
 VOICE_NOTICE = "Voice input arrives in a later milestone."
 MAX_MESSAGE_CHARS = 4000
 # Older messages are dropped beyond this, so a long session cannot grow without bound.

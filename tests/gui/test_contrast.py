@@ -25,7 +25,7 @@ from nova.ui.main_window import MainWindow
 from tests.gui.fakes import FakeBackend
 from tests.gui.test_chat import send
 from tests.gui.test_theme import contrast
-from tests.ui.test_status_panel_model import running, seven
+from tests.ui.test_status_panel_model import all_services, running
 
 AA_TEXT = 4.5
 RGB = tuple[int, int, int]
@@ -134,7 +134,9 @@ def test_a_conversation_meets_aa(window: MainWindow) -> None:
     [
         pytest.param(None, id="waiting"),
         pytest.param(
-            running(overall=Health.DEGRADED, services=seven(storage=(Health.DEGRADED, "slow"))),
+            running(
+                overall=Health.DEGRADED, services=all_services(storage=(Health.DEGRADED, "slow"))
+            ),
             id="degraded",
         ),
         pytest.param(
@@ -142,7 +144,7 @@ def test_a_conversation_meets_aa(window: MainWindow) -> None:
                 phase=Phase.FAILED,
                 overall=Health.FAILED,
                 kernel=None,
-                services=seven(kernel=(Health.FAILED, "start-up failed")),
+                services=all_services(kernel=(Health.FAILED, "start-up failed")),
             ),
             id="failed",
         ),

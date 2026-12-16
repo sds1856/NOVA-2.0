@@ -17,7 +17,7 @@ def test_a_running_nova_fills_every_row(services: app.CoreServices) -> None:
     assert host.start(wait_s=10)
     try:
         model = status_panel_model(backend.refresh())
-        for name, _ in CORE_SERVICES:  # all seven, reported by the real core and kernel
+        for name, _ in CORE_SERVICES:  # all of them, reported by the real core and kernel
             row = model.row(f"service:{name}")
             assert row.value != NOT_REPORTED, name
             expected = services.health.services[name].state.value

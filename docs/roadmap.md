@@ -20,8 +20,8 @@ Audit of 16 Dec 2026, at commit `e476873` (`m4-desktop-shell`). Statuses: **Comp
 | Snapping, several monitors, real display-scale changes, tray | Needs real Windows verification | [windows-manual-checklist.md](windows-manual-checklist.md) |
 | Chat page | Partial | user interface only; no AI; the conversation is kept in memory only |
 | Settings page | Partial | reduce motion and tray icon; no AI provider settings |
-| `privacy.local_only` | Partial | setting exists; enforced by the AI router from M5 |
-| AI layer (interface, router, fallback, quota, offline responder) | Not implemented | M5 ([ADR-0007](adr/0007-ai-layer.md)) |
+| `privacy.local_only` | Complete (M5) | enforced by the AI router: a cloud provider is never called |
+| AI layer (interface, router, fallback, quota, offline responder) | Complete (M5, no providers yet) | [ADR-0007](adr/0007-ai-layer.md); adapters in M6 |
 | Free cloud AI providers | Not implemented | M6 |
 | Local AI (optional) | Not implemented | Phase 02 |
 | Chat history, provider settings, streaming replies | Not implemented | M7 |

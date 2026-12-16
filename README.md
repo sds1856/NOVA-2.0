@@ -2,11 +2,12 @@
 
 A modular, privacy-first personal AI desktop assistant for Windows.
 
-> **Status:** Phase 01 - Foundation, milestone **M4 (desktop shell)**.
+> **Status:** Phase 01 - Foundation, milestone **M5 (AI layer)**.
 > Configuration, secure logging, secret storage, the local database, connectivity
-> monitoring, the kernel (modules, events, supervised tasks, bounded shutdown) and the
-> desktop window (`nova --gui`) work. NOVA does not answer yet: AI providers arrive in
-> M5 and M6; voice, memory, vision and PC control come later.
+> monitoring, the kernel (modules, events, supervised tasks, bounded shutdown), the
+> desktop window (`nova --gui`) and the AI layer (fallback router, local quota counting,
+> built-in commands) work. No AI provider is connected yet: cloud adapters arrive in M6
+> and chat replies in M7; voice, memory, vision and PC control come later.
 
 ## Principles
 
@@ -48,13 +49,13 @@ uv run nova --gui
 
 In the desktop window the Chat page already takes messages (Enter sends, Shift+Enter
 starts a new line), but NOVA is not connected to an AI yet: the first message of a
-conversation is followed by a notice that AI functionality arrives in M5, and nothing
-ever answers. The conversation
+conversation is followed by a notice that chat replies arrive in M7, and nothing ever
+answers. The conversation
 is kept in memory only and is gone when NOVA closes. The microphone button only says
 that voice input arrives in a later milestone; NOVA never opens a microphone.
 
 The window's System status panel shows NOVA's real state, updated about once a second:
-overall health, the seven core services with the reason for any problem, the kernel
+overall health, the eight services (the AI layer included) with the reason for any problem, the kernel
 (modules, event bus, dropped events, workers), the network ("No network traffic" when
 no connectivity targets are configured), privacy, version and uptime. Secret values
 never appear in it.
@@ -183,6 +184,7 @@ src/nova/
     router.py         fallback chain, circuit breaker, one retry, local-only, offline
     quota.py          counts requests per provider per day (each provider's own midnight)
     offline.py        built-in commands without AI (/help, /time, ...); honest "AI unavailable"
+    service.py        the one entry point: commands, routed replies, the "ai" health entry
     providers/        one adapter per provider (from M6)
   modules/          features (chat; later voice, memory, vision, PC control)
     builtin.py        the explicit list of built-in modules (no plugins)

@@ -35,7 +35,11 @@ another provider; the user decides whether to retry.
 **Router** (M5.2). An ordered fallback chain from configuration; a per-provider circuit
 breaker; one retry with backoff for transient errors, then the next provider; no silent
 retry loops. With `privacy.local_only = true` the router never calls a `cloud` provider.
-Real network failures and successes are reported to the connectivity monitor.
+Real network failures and successes are reported to the connectivity monitor. Cloud
+providers are skipped as "offline" only while the monitor actively checks (targets
+configured) and says OFFLINE, because its probes later clear that state; without checks
+(the default) one failed request must not lock cloud AI out, so each provider's own
+cooldown handles it.
 
 **Quota tracker** (M5.3). Counts requests per provider per day in the local database,
 so NOVA can switch provider before a hard free-tier limit; each provider's counter
@@ -44,6 +48,13 @@ resets on its own schedule.
 **Offline Responder** (M5.4). Rule-based, no AI, always available: built-in commands
 (`/help`, `/status`, `/time`, ...) work offline, and any other message gets a clear "AI
 is unavailable" answer saying why. It never pretends to be an AI.
+
+**AI service** (M5.5). `nova.ai.service.AIService` is the one entry point: a command
+goes to the Offline Responder (never to a provider), any other message to the router,
+and "no provider can answer" becomes the Offline Responder's explanation. Each reply
+part names its writer (a provider id, or `None` for NOVA itself). The service reports
+its health as the `ai` entry in the status panel and `nova --diagnose`. M5 configures no
+provider: the cloud adapters (M6) and their `[ai]` settings come next.
 
 **Placement.** `nova.ai` is a core component (the module name `ai` is reserved). It
 imports the core only: never Qt, the UI, the runtime or feature modules. Provider names
