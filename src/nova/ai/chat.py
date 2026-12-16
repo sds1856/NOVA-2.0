@@ -46,7 +46,7 @@ MAX_CONTEXT_CHARS = 24_000
 SAVE_INTERVAL_S = 1.0  # a streaming reply is written to the database at most this often
 KEY_IN_MESSAGE_NOTICE = (
     "This message looks like it contains an API key, token or private key, so NOVA did "
-    "not send or save it. Keys belong in Settings > Providers (Windows Credential Manager)."
+    "not send or save it. Keys belong in Settings > AI services (Windows Credential Manager)."
 )
 
 

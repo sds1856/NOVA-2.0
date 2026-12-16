@@ -18,42 +18,72 @@ never upgrades an account and never sends a message to a paid model. When a serv
 says "too many requests" or "allowance used up", NOVA pauses it and tries the next one
 in your list; when none can answer, it tells you why instead of inventing an answer.
 
-## Set up a service (Windows PowerShell, in the project folder)
+## Set up a service in the window
 
 1. Create a free key on the service's page above (no credit card is needed; do not add
    a payment method, which can turn the account into a paid one).
-2. Save the key in Windows Credential Manager. You type the key; it is not shown:
+2. Open NOVA (`uv run nova --gui`), go to **Settings** (Ctrl+4) > **AI services**.
+3. In the service's row, paste the key into the key field and press **Save key**. The
+   field hides what you type and is emptied at once; the key goes only to Windows
+   Credential Manager and is never shown again.
+4. Switch the service **on**. With several services on, **Move up** / **Move down** set
+   the order NOVA asks them in (it falls back to the next one when one cannot answer).
+5. Optional: **Check key** sends one small request to see whether the key works, and
+   shows the answer under the row. Nothing is sent unless you press it.
+6. Ask something on the **Chat** page. Each reply is labelled with the service that
+   wrote it, or with "NOVA (not AI)" when NOVA itself answers.
+
+The list and the models chosen here are saved in NOVA's database (never the keys) and
+take precedence over `[ai]` in `config.toml`; **Reset to config** forgets them. Changes
+apply at once; a reply already being written finishes with the service it started with.
+
+## Or from a console (Windows PowerShell, in the project folder)
+
+1. Save the key in Windows Credential Manager. You type the key; it is not shown:
 
    ```powershell
    uv run nova --set-key groq
    ```
 
-3. List the service in `%LOCALAPPDATA%\NOVA\config.toml` (create the file if needed).
-   The order is the order NOVA asks them in:
+2. List the service in `%LOCALAPPDATA%\NOVA\config.toml` (create the file if needed),
+   unless you switched it on in the window. The order is the order NOVA asks them in:
 
    ```toml
    [ai]
    providers = ["groq", "gemini"]
    ```
 
-4. Check that the key works (this sends one request to the service):
+3. Check that the key works (this sends one request to the service):
 
    ```powershell
    uv run nova --test-provider groq
    ```
 
-5. Ask something. The reply is labelled with the service that wrote it, or with
+4. Ask something. The reply is labelled with the service that wrote it, or with
    `[NOVA, not AI]` when NOVA itself answers:
 
    ```powershell
    uv run nova --ask "Explain what a VPN does in two sentences."
    ```
 
-The desktop window's chat uses these services from M7. `uv run nova --diagnose` lists
-every service, its state and its privacy note.
+`uv run nova --diagnose` lists every service, its state and its privacy note.
 
-To remove a key: `uv run nova --remove-key groq`. You can also see or delete it in
+To remove a key: **Remove key** in the window, or `uv run nova --remove-key groq`. You can also see or delete it in
 Control Panel > Credential Manager > Windows Credentials, under `NOVA 2.0/ai/<id>`.
+
+## What is sent, and when
+
+- **Nothing**, until a service is switched on **and** its key is saved. NOVA does not
+  look up the services' addresses before that.
+- With `[privacy] local_only = true`, nothing is sent to any cloud service even when
+  one is switched on, and **Check key** is refused.
+- When you send a chat message: the message and the earlier completely answered turns
+  of the same conversation (at most 20 messages, about 24,000 characters), to the first
+  service in your list that can answer. Built-in commands (`/help`, ...) are never sent.
+- When you press **Check key**: one small request to that service.
+- A message that contains a key or something shaped like one is not sent at all.
+
+Conversations are saved on this PC only (see the README's Chat section).
 
 ## Where your key is, and where it is never
 
@@ -102,14 +132,16 @@ messages) and resets at the service's midnight (UTC for these three).
 
 | You see | What it means and what to do |
 |---|---|
-| `No API key is saved for Groq` | Run `uv run nova --set-key groq`. |
+| `No API key is saved for Groq` | Save one in Settings > AI services, or run `uv run nova --set-key groq`. |
 | `Groq refused the API key (HTTP 401)` | The key is wrong or was revoked: create a new one and save it again. |
 | `... asks for payment (HTTP 402)` | The account has no free allowance left or needs credits. NOVA does not pay; it pauses this service. |
 | `... does not offer the model ...` | The model was renamed or retired. Pick another one from the service's model list and set `model` under `[ai.provider.<id>]`. |
 | `... is rate limiting requests (HTTP 429)` | Too many requests right now; NOVA waits as long as the service asks and uses the next service meanwhile. |
-| `free allowance for today is used up` | Wait for the daily reset or add another service to `providers`. |
+| `free allowance for today is used up` | Wait for the daily reset or switch on another service. |
 | `Could not connect to ...` | No internet, a firewall, or a proxy. NOVA uses the system's `HTTPS_PROXY` setting if one is set. |
-| `The reply ... ended early` / `was cut off` | The connection broke mid-reply; the part received is kept. Ask again. |
+| `The reply ... ended early` / `was cut off` | The connection broke mid-reply; the part received is kept. Press **Retry** to ask again. |
+| `No AI service is set up` in the chat | Nothing is switched on: NOVA answers built-in commands only. Set one up above. |
+| `Local only is on` | `[privacy] local_only = true` in `config.toml`: NOVA sends nothing to cloud services. |
 | `Cannot save the key: ...` | Windows Credential Manager is not available; NOVA never stores keys anywhere else. |
 | `unknown AI provider 'x'` in `--diagnose` | A typo in `[ai] providers`; the known ids are `groq`, `gemini` and `openrouter`. |
 

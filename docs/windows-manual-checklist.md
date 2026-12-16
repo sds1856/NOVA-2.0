@@ -96,7 +96,7 @@ sign-out is not needed):
 | # | Step | Expected |
 |---|---|---|
 | 8.1 | With the default configuration, watch Resource Monitor > Network > python.exe (or `Get-NetTCPConnection` / `Get-NetUDPEndpoint -OwningProcess <pid>`) for a minute. Check every NOVA process: `nova.exe`, the venv's `python.exe` launcher and the Python interpreter it starts. | No external network connections and no external TCP or UDP traffic: no remote address other than `127.0.0.1`, no UDP endpoints, no bytes sent or received in Resource Monitor. Windows may show **one** connected `127.0.0.1` socket pair (two Established rows pointing at each other, sometimes with a Bound row on the same port) on the interpreter process. That is internal event-loop communication: Python's asyncio loop that runs NOVA's kernel connects it to itself so the window, tray and Ctrl+C can wake it. Anything else (another remote address, a second pair, a Listen state, any UDP) is a failure. |
-| 8.2 | Read the status panel's Network and Privacy rows and Settings > Privacy and Connectivity. | "No network traffic"; AI providers and API keys, voice input and memory are marked "Later milestone". |
+| 8.2 | Read the status panel's Network and Privacy rows and Settings > Privacy and Connectivity. | "No network traffic"; voice input and memory are marked "Later milestone"; chat history reads "Saved on this PC". |
 
 ## 9. Cloud AI services (M6, console)
 
@@ -114,6 +114,26 @@ Use a free key you created for this test (see [ai-providers.md](ai-providers.md)
 | 9.7 | Disconnect from the internet, set `local_only = false`, ask again. | A clear "Could not connect" explanation, no crash, no invented answer. |
 | 9.8 | `uv run nova --diagnose`. | The AI section lists the provider, its state and its privacy note; no key value anywhere. |
 | 9.9 | `uv run nova --remove-key groq`. | "The key was removed."; the Credential Manager entry is gone. |
+
+## 10. Chat and AI services in the window (M7)
+
+Steps 10.1 to 10.4 need no key and no network. For 10.5 onwards use a free key you
+created for this test (see [ai-providers.md](ai-providers.md)); never a paid one.
+
+| # | Step | Expected |
+|---|---|---|
+| 10.1 | Start NOVA with no service set up and open Chat. | The empty chat says no AI service is set up; nothing in Resource Monitor. |
+| 10.2 | Type `hello` and press Enter. | A reply labelled "NOVA (not AI)" explains that no AI service is set up; no connection. |
+| 10.3 | Paste a fake key such as `gsk_` followed by 30 letters and send it. | Refused before sending: "This looks like an API key..."; the message is not in the chat or the history. |
+| 10.4 | Settings > AI services, keyboard only (Tab, Space, Enter). | Every control is reachable; Narrator reads the service name, "Use Groq", the key field as a password field, and each status. |
+| 10.5 | Switch Groq on, type the key in its field and press Save key. | The field empties at once; "Key saved in Windows Credential Manager"; Credential Manager lists `NOVA 2.0/ai/groq`; still no connection until 10.6. |
+| 10.6 | Press Check key. | One connection to the service; "The key works." |
+| 10.7 | In Chat, ask "Name three planets." | The reply streams in, labelled "Groq"; the window stays responsive; Narrator announces the finished reply with its writer. |
+| 10.8 | Ask for a long story and press Stop half-way. | The reply ends as "stopped" with the text received so far; Retry asks again without repeating the question. |
+| 10.9 | Close NOVA while a reply streams, start it again, open History. | The conversation is there; the cut reply is marked "cut off". |
+| 10.10 | History > Delete all, confirm. | Every conversation is gone after a restart too. |
+| 10.11 | Set `local_only = true` under `[privacy]`, restart, ask again. | "NOVA (not AI)": cloud AI is turned off; Check key is refused; no connection. |
+| 10.12 | Search `%LOCALAPPDATA%\NOVA` for the first 8 characters of the key (as in 9.3), then Remove key. | No match in config, logs or database; the Credential Manager entry is gone. |
 
 ## What is already automated (Windows CI on every push)
 
@@ -139,8 +159,8 @@ Use a free key you created for this test (see [ai-providers.md](ai-providers.md)
   (`tests/gui/test_screen_reader.py`). Narrator's own speech is still steps 5.1 to 5.6.
 - What Windows UI Automation (the API Narrator uses) really receives, read from a real
   window with .NET's UI Automation client: the Reduce motion choices and the page
-  buttons are radio buttons with the right one selected, the tray switch is the only
-  check box, and selecting a choice or a page through UI Automation saves it or opens it
+  buttons are radio buttons with the right one selected, the switches (tray icon and
+  one "Use" switch per AI service) are the only check boxes, and selecting a choice or a page through UI Automation saves it or opens it
   like a click (`tests/gui/test_uia_tree.py`; run `uv run python -m tests.gui.uia_probe`
   to print the tree on any Windows PC).
 - The orb follows the real backend through Starting, Idle, Degraded, Error and

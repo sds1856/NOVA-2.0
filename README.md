@@ -2,13 +2,15 @@
 
 A modular, privacy-first personal AI desktop assistant for Windows.
 
-> **Status:** Phase 01 - Foundation, milestone **M6 (cloud AI adapters)**.
+> **Status:** Phase 01 - Foundation, milestone **M7 (chat integration)**.
 > Configuration, secure logging, secret storage, the local database, connectivity
 > monitoring, the kernel (modules, events, supervised tasks, bounded shutdown), the
-> desktop window (`nova --gui`) and the AI layer (fallback router, local quota counting,
-> built-in commands) and the free cloud AI services (Groq, Gemini, OpenRouter; console
-> only, opt-in) work. The chat window is wired to them in M7; voice, memory, vision and
-> PC control come later.
+> desktop window (`nova --gui`), the AI layer (fallback router, local quota counting,
+> built-in commands) and the free cloud AI services (Groq, Gemini, OpenRouter; opt-in)
+> work, and the chat window uses them: streamed replies labelled with who wrote them,
+> Stop, Retry, saved conversations and an AI services page. Without any AI service NOVA
+> stays fully usable offline with its built-in commands. Voice, memory, vision and PC
+> control come later.
 
 ## Principles
 
@@ -47,21 +49,42 @@ uv run nova --run
 # 6. Open the desktop window (closing the window stops NOVA)
 uv run nova --gui
 
-# 7. Optional: answers from a free cloud AI service (see docs/ai-providers.md)
+# 7. Optional, from a console: answers from a free cloud AI service
+#    (the window's Settings > AI services does the same; see docs/ai-providers.md)
 uv run nova --set-key groq          # the key goes only to Windows Credential Manager
 uv run nova --ask "Hello, who are you?"
 ```
 
-NOVA contacts no AI service until you list one under `[ai] providers` in `config.toml`
-and save its key; [docs/ai-providers.md](docs/ai-providers.md) explains the set-up, the
-free-tier limits and what each service does with your messages.
+NOVA contacts no AI service until you switch one on (Settings > AI services, or
+`[ai] providers` in `config.toml`) and save its key; [docs/ai-providers.md](docs/ai-providers.md)
+explains the set-up, the free-tier limits and what each service does with your messages.
+Nothing needs a payment method, and NOVA never upgrades or pays for anything.
 
-In the desktop window the Chat page already takes messages (Enter sends, Shift+Enter
-starts a new line), but NOVA is not connected to an AI yet: the first message of a
-conversation is followed by a notice that chat replies arrive in M7, and nothing ever
-answers. The conversation
-is kept in memory only and is gone when NOVA closes. The microphone button only says
-that voice input arrives in a later milestone; NOVA never opens a microphone.
+### Chat
+
+On the Chat page Enter sends and Shift+Enter starts a new line. Every reply says who
+wrote it:
+
+- **the AI service's name** (for example "Groq") for an AI answer, which streams in as it
+  is written;
+- **"NOVA (not AI)"** for NOVA's own answers: built-in commands (`/help`, `/status`,
+  `/time`, `/providers`, `/settings`) and, when no AI service can answer, an honest
+  explanation of why. NOVA never makes up an answer.
+
+**Stop** ends a reply that is being written; the part already received is kept and
+marked "stopped". A reply cut off by the network is marked "cut off", and one that
+failed says why. **Retry** asks the last question again (only when you press it; NOVA
+never retries a reply on its own). One reply is written at a time per conversation.
+The AI receives the earlier, completely answered turns of the same conversation as
+context; commands, NOVA's notes and stopped replies are not sent.
+
+Conversations are **saved on this PC** in NOVA's database. **New chat** starts another
+one, **History** reopens a saved one or deletes it, and "Delete all conversations"
+removes them all after asking. `[history] keep_days` in `config.toml` deletes
+conversations unused for that many days (0, the default, keeps them until you delete
+them). A message that contains an API key or something shaped like one is neither
+sent nor saved. The microphone button only says that voice input arrives in a later
+milestone; NOVA never opens a microphone.
 
 The window's System status panel shows NOVA's real state, updated about once a second:
 overall health, the eight services (the AI layer included) with the reason for any problem, the kernel
@@ -69,12 +92,21 @@ overall health, the eight services (the AI layer included) with the reason for a
 no connectivity targets are configured), privacy, version and uptime. Secret values
 never appear in it.
 
-The Settings page (Ctrl+4) changes the two preferences this version has: reduce motion
-(System follows Windows' animation setting; On or Off overrides it) and the tray icon.
-A choice made there is saved in NOVA's database and takes precedence over `[ui]` in
-`config.toml`; "Reset to config" removes it. The page also shows the configuration NOVA
-started with (read-only, without hosts, module options or secrets) and marks what
-arrives in later milestones.
+The Settings page (Ctrl+4) changes the two window preferences: reduce motion (System
+follows Windows' animation setting; On or Off overrides it) and the tray icon. A choice
+made there is saved in NOVA's database and takes precedence over `[ui]` in
+`config.toml`; "Reset to config" removes it.
+
+Its **AI services** card lists the free services NOVA knows. For each one you can switch
+it on or off, move it up or down (NOVA asks them in that order and falls back to the
+next), save or remove its key, choose a model, and **Check key**, which sends one small
+request only when you press it (never with local only on). The key field hides what you
+type, cannot be copied from and is emptied after every save; keys go only to Windows
+Credential Manager and are never shown again. The list and models are saved in NOVA's
+database and take precedence over `[ai]` in `config.toml`; they apply at once.
+
+The page also shows the configuration NOVA started with (read-only, without hosts,
+module options or secrets) and marks what arrives in later milestones.
 
 ### Keyboard and accessibility
 
@@ -84,13 +116,15 @@ arrives in later milestones.
 | Tab, Shift+Tab | Next / previous item, in reading order; a crimson ring shows keyboard focus |
 | Up, Down, Home, End (sidebar) | Move between pages |
 | Enter / Shift+Enter | Send the message / new line |
+| Tab to Stop, Retry, New chat, History | Stop a reply, ask again, start or open a conversation |
 | Up, Down, Ctrl+C, Menu key (conversation) | Move between messages, copy one, open "Copy message" |
 | Left, Right / Space (Settings) | Change Reduce motion / toggle the tray icon or reset |
 | Esc | Close the status drawer (narrow windows) |
 
 Every control has a name for screen readers (Narrator, NVDA), and NOVA announces
-what appears on its own: the notice after the first chat message, hints, Settings
-results and a change in NOVA's health. Text meets WCAG AA contrast (4.5:1) on every
+what appears on its own: each finished reply with who wrote it ("Groq: ..." or
+"NOVA (not AI): ..."), who is writing, hints, Settings results and a change in NOVA's
+health. Text meets WCAG AA contrast (4.5:1) on every
 page, measured as rendered. The window works from 960 x 600 up (and maximised into
 smaller work areas down to 640 x 480) at 100-200 % display scale. What only a person can check on real Windows (snapping, several
 monitors, a real screen reader) is in
@@ -120,7 +154,7 @@ Everything stays on this PC in **`%LOCALAPPDATA%\NOVA`** (local, non-roaming):
 | Item | Location |
 |---|---|
 | Your settings file (optional) | `config.toml` (see `config/config.example.toml`) |
-| Database | `data\nova.db` |
+| Database (settings, chat history, AI service list; never keys) | `data\nova.db` |
 | Database backups | `data\backups\` |
 | Logs | `logs\nova.log` |
 
@@ -133,7 +167,8 @@ Windows) protects the data folder at rest.
 
 **Network:** with the default settings NOVA makes **no external network connections**:
 no TCP or UDP traffic leaves your PC, and no host names are looked up. Connectivity
-checks only run against hosts you configure (and, from M6, the AI providers you set up).
+checks only run against hosts you configure, and AI requests only go to the AI services
+you switched on and saved a key for (plus one request when you press Check key).
 On Windows, tools such as Resource Monitor or `Get-NetTCPConnection` may show NOVA's
 Python process holding **one pair of connected `127.0.0.1` sockets**. That pair is
 internal: Python's asyncio event loop, which runs NOVA's kernel, connects it to itself
@@ -150,6 +185,7 @@ If a service fails, NOVA keeps running and tells you:
 | Log file not writable | Logs to the console only |
 | Database locked, damaged or from a newer NOVA | Temporary in-memory database; a damaged file is renamed and kept, never deleted |
 | Secure secret storage unavailable | No API keys can be used; nothing is stored insecurely |
+| No AI service set up, offline, key refused or free limit reached | Chat keeps working: NOVA answers built-in commands and says honestly why AI is unavailable |
 | Connectivity probe errors | Reported as offline; never crashes |
 | Data folder unusable | **Stops** with a clear message (exit code 2) |
 
@@ -194,6 +230,7 @@ src/nova/
     quota.py          counts requests per provider per day (each provider's own midnight)
     offline.py        built-in commands without AI (/help, /time, ...); honest "AI unavailable"
     service.py        the one entry point: commands, routed replies, the "ai" health entry
+    chat.py           conversations: history, streamed replies, Stop, retry, context (ADR-0009)
     providers/        the only code that names AI services (ADR-0008)
       chat_completions.py  one HTTP adapter for every service (streaming, errors, no key = no traffic)
       presets.py      Groq, Gemini, OpenRouter: address, default model, free-only rules, privacy
@@ -202,12 +239,13 @@ src/nova/
   runtime/          Qt-free bridge between core and window:
     kernel_thread.py  runs the kernel on its own thread and asyncio loop
     ui_backend.py     status snapshots, UI preferences, read-only configuration
+    chat_runtime.py   chat and AI-service settings for the window, across threads
   ui/               PySide6 desktop UI (imports only nova.ui; see ADR-0006)
     contracts.py      what the window may know: Backend protocol, frozen snapshots
     application.py    the window session; tray.py: tray icon
     main_window.py    pages, responsive layout, keyboard focus, saved geometry
-    viewmodels/       UI logic without Qt (chat, orb, layout, status panel, settings)
-    widgets/          orb, sidebar, chat, status panel, settings, controls
+    viewmodels/       UI logic without Qt (chat, providers, orb, layout, status, settings)
+    widgets/          orb, sidebar, chat, status panel, settings, AI services, controls
     theme.py          colour tokens (WCAG AA) and stylesheet; resources.py: fonts, icons
     platform/         Windows-only touches (dark title bar, animation setting)
     assets/           bundled fonts and icons with their licences
