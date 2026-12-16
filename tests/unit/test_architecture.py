@@ -824,3 +824,34 @@ def test_capability_detector_flags(snippet: str) -> None:
 def test_capability_detector_allows_widgets() -> None:
     ok = "from PySide6.QtWidgets import QWidget\nfrom PySide6.QtGui import QPainter"
     assert forbidden_capability_uses(ok, "nova.ui") == []
+
+
+# ---------------------------------------------------------------- the AI layer (M5)
+
+AI_DIR = SRC / "ai"
+AI_PROVIDERS_DIR = AI_DIR / "providers"
+FORBIDDEN_AI_IMPORTS = ("nova.ui", "nova.modules", "nova.runtime", "nova.app", "PySide6")
+
+
+def test_the_ai_layer_imports_no_qt_ui_runtime_or_modules() -> None:
+    assert python_files(AI_DIR)  # the rule must look at real files
+    offenders = [
+        f"{path.relative_to(SRC.parents[1])} line {line}: {name}"
+        for path in python_files(AI_DIR)
+        for line, name in resolved_imports(path.read_text(encoding="utf-8"), _package_of(path))
+        if _starts(name, FORBIDDEN_AI_IMPORTS)
+    ]
+    assert not offenders, offenders
+
+
+def test_provider_names_appear_only_in_the_adapters() -> None:
+    # The router, types and fallback logic never special-case a provider: adding,
+    # removing or reordering providers is configuration (ADR-0007).
+    offenders = [
+        f"{path.relative_to(SRC)}:{n}: {line.strip()}"
+        for path in python_files(AI_DIR)
+        if AI_PROVIDERS_DIR not in path.parents
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if PROVIDER_NAMES.search(line)
+    ]
+    assert not offenders, offenders

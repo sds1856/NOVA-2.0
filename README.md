@@ -176,8 +176,11 @@ src/nova/
     module_manager.py validation, dependency order, restarts, on/off
     module_storage.py each module's own namespaced storage
     permissions.py    module permissions (reserved ones always denied)
-  ai/               provider interface, router, fallback chain
-    providers/      one adapter per provider
+  ai/               the AI layer (ADR-0007; never imports Qt, the UI or modules)
+    types.py          normalized messages, options, chunks, capabilities
+    errors.py         normalized provider errors and the router's policy for each
+    provider.py       the AIProvider interface every backend implements
+    providers/        one adapter per provider (from M6)
   modules/          features (chat; later voice, memory, vision, PC control)
     builtin.py        the explicit list of built-in modules (no plugins)
   runtime/          Qt-free bridge between core and window:
@@ -195,6 +198,7 @@ src/nova/
 tests/              unit, integration, runtime, ui (no Qt), gui (Qt), contract, fixtures
 config/             config.example.toml: every setting, documented (never secrets)
 docs/adr/           architecture decision records
+docs/roadmap.md     status of every feature and the road to v0.1.0
 docs/modules.md     how to write a module
 docs/windows-manual-checklist.md   what a person checks on real Windows before a merge
 scripts/verify-m4.ps1              runs every automatable M4 check on a Windows PC
@@ -238,3 +242,5 @@ in the wheel, which a test checks)
 ## Roadmap (Phase 01)
 
 M1 Scaffold -> M2 Core services -> M3 Kernel -> M4 Desktop shell -> M5 AI layer -> M6 Cloud adapters -> M7 Chat and settings -> M8 Hardening and `v0.1.0`
+
+What is done, what remains and the decisions still open: [docs/roadmap.md](docs/roadmap.md).
