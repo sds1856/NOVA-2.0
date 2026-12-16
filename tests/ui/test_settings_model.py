@@ -51,7 +51,7 @@ def test_future_features_are_marked_as_later_and_promise_nothing() -> None:
     labels = [row.label for row in vm.LATER]
     assert labels == ["AI providers and API keys", "Voice input", "Memory"]
     assert all(row.value.startswith("Not ") for row in vm.LATER)
-    assert "Nothing is sent today" in vm.LATER[0].detail
+    assert "sends nothing today" in vm.LATER[0].detail
     assert "never opens a microphone" in vm.LATER[1].detail
 
 

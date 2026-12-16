@@ -1,4 +1,4 @@
-# Windows manual verification checklist (desktop shell, M4)
+# Windows manual verification checklist (desktop shell M4, cloud AI M6)
 
 Automated tests cover most of the desktop window (see "What is already automated" at
 the end). This checklist is for what only a person on a real Windows PC can judge:
@@ -97,6 +97,23 @@ sign-out is not needed):
 |---|---|---|
 | 8.1 | With the default configuration, watch Resource Monitor > Network > python.exe (or `Get-NetTCPConnection` / `Get-NetUDPEndpoint -OwningProcess <pid>`) for a minute. Check every NOVA process: `nova.exe`, the venv's `python.exe` launcher and the Python interpreter it starts. | No external network connections and no external TCP or UDP traffic: no remote address other than `127.0.0.1`, no UDP endpoints, no bytes sent or received in Resource Monitor. Windows may show **one** connected `127.0.0.1` socket pair (two Established rows pointing at each other, sometimes with a Bound row on the same port) on the interpreter process. That is internal event-loop communication: Python's asyncio loop that runs NOVA's kernel connects it to itself so the window, tray and Ctrl+C can wake it. Anything else (another remote address, a second pair, a Listen state, any UDP) is a failure. |
 | 8.2 | Read the status panel's Network and Privacy rows and Settings > Privacy and Connectivity. | "No network traffic"; AI providers and API keys, voice input and memory are marked "Later milestone". |
+
+## 9. Cloud AI services (M6, console)
+
+Use a free key you created for this test (see [ai-providers.md](ai-providers.md)). In
+`%LOCALAPPDATA%\NOVA\config.toml` put `[ai]` and `providers = ["groq"]` (or another id).
+
+| # | Step | Expected |
+|---|---|---|
+| 9.1 | `uv run nova --ask "hello"` **before** saving a key. | `[NOVA, not AI]` and "No API key is saved for Groq"; exit code 1; Resource Monitor shows no connection to the service. |
+| 9.2 | `uv run nova --set-key groq` and type the key. | Nothing is shown while typing; "saved in Windows Credential Manager". Control Panel > Credential Manager > Windows Credentials lists `NOVA 2.0/ai/groq`. |
+| 9.3 | Search `%LOCALAPPDATA%\NOVA` for the key (`Select-String -Path $env:LOCALAPPDATA\NOVA\* -Pattern '<first 8 characters>' -Recurse`). | No match in config, logs or database. |
+| 9.4 | `uv run nova --test-provider groq`. | "OK: the key works." (exit code 0). |
+| 9.5 | `uv run nova --ask "Name three planets."` | `[Groq]` then a streamed answer; exit code 0. |
+| 9.6 | Set `local_only = true` under `[privacy]`, ask again. | `[NOVA, not AI]`, "Cloud AI is turned off"; no connection in Resource Monitor. |
+| 9.7 | Disconnect from the internet, set `local_only = false`, ask again. | A clear "Could not connect" explanation, no crash, no invented answer. |
+| 9.8 | `uv run nova --diagnose`. | The AI section lists the provider, its state and its privacy note; no key value anywhere. |
+| 9.9 | `uv run nova --remove-key groq`. | "The key was removed."; the Credential Manager entry is gone. |
 
 ## What is already automated (Windows CI on every push)
 

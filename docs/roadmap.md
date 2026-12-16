@@ -19,10 +19,10 @@ Audit of 16 Dec 2026, at commit `e476873` (`m4-desktop-shell`). Statuses: **Comp
 | Accessibility (names, announcements, roles through UI Automation, contrast) | Complete; needs real Windows verification | UIA tests; Narrator's speech is checked by hand |
 | Snapping, several monitors, real display-scale changes, tray | Needs real Windows verification | [windows-manual-checklist.md](windows-manual-checklist.md) |
 | Chat page | Partial | user interface only; not wired to the AI service until M7; the conversation is kept in memory only |
-| Settings page | Partial | reduce motion and tray icon; no AI provider settings |
+| Settings page | Partial | reduce motion and tray icon; AI services are set up in the console until M7 |
 | `privacy.local_only` | Complete (M5) | enforced by the AI router: a cloud provider is never called |
 | AI layer (interface, router, fallback, quota, offline responder) | Complete (M5, no providers yet) | [ADR-0007](adr/0007-ai-layer.md); adapters in M6 |
-| Free cloud AI providers | Not implemented | M6 |
+| Free cloud AI providers (Groq, Gemini, OpenRouter) | Complete in the console (M6); needs real Windows verification with real keys | contract and integration tests; live tests opt-in; [ADR-0008](adr/0008-cloud-ai-adapters.md), [ai-providers.md](ai-providers.md) |
 | Local AI (optional) | Not implemented | Phase 02 |
 | Chat history, provider settings, streaming replies | Not implemented | M7 |
 | Voice input and speech output | Not implemented | Phase 02 |
@@ -50,7 +50,7 @@ is the development container. Neither replaces the manual checks in
 | M5.3 Quota tracker, schema v2, tzdata | `m5-ai-layer` | Complete | `60a1272`, Windows CI run 49808703133: success (covers M5.1-M5.3) |
 | M5.4 Offline Responder | `m5-ai-layer` | Complete | `a662cd5` |
 | M5.5 AI service wired into NOVA | `m5-ai-layer` | Complete | `b6d6812`, Windows CI run 49813088212: success, 1292 passed, 10 skipped; `nova --diagnose` all OK with the `ai` entry |
-| M6 Cloud provider adapters | `m6-cloud-adapters` | In progress | |
+| M6 Cloud provider adapters | `m6-cloud-adapters` | Implemented; see the M6 report | `bfe6b35` M6.1, `b636101` M6.2, M6.3 docs and live tests |
 | M7 Chat, history, provider settings | | Not started (needs the history-retention decision) | |
 | M8 Hardening, installer, docs, `v0.1.0` | | Not started (needs the installer decision) | |
 

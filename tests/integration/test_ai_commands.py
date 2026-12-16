@@ -254,10 +254,7 @@ def test_set_key_without_credential_manager_saves_nothing() -> None:
         "groq", secret_store_factory=unavailable, read_secret=lambda _p: KEY, out=out
     )
     assert code == app.EXIT_DEGRADED
-    assert out.getvalue() == (
-        "Cannot save the key: not on this OS. NOVA keeps API keys only in Windows "
-        "Credential Manager.\n"
-    )
+    assert out.getvalue() == "Cannot save the key: not on this OS. Nothing was saved.\n"
 
 
 def test_remove_key(keyring: MemoryKeyring) -> None:

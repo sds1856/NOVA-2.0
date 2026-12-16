@@ -1,6 +1,6 @@
 # ADR-0007: AI layer (provider interface, router, quota, offline responder)
 
-- **Status:** Accepted (M5). Follows the approved Phase 01 hybrid-AI plan.
+- **Status:** Accepted (M5). Follows the approved Phase 01 hybrid-AI plan. Cloud adapters: [ADR-0008](0008-cloud-ai-adapters.md).
 
 ## Context
 

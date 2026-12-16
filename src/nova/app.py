@@ -584,8 +584,7 @@ def set_key(
         name = found.display_name if found else provider_id
         if not services.secrets.available:
             print(
-                f"Cannot save the key: {services.secrets.unavailable_reason}. NOVA keeps API "
-                "keys only in Windows Credential Manager.",
+                f"Cannot save the key: {services.secrets.unavailable_reason}. Nothing was saved.",
                 file=stream,
             )
             return EXIT_DEGRADED
@@ -684,7 +683,7 @@ def check_provider(
         provider = built.providers[0]
         problem = provider.setup_problem()
         if problem:
-            print(f"{problem} Nothing was sent.", file=stream)
+            print(f"{problem}\nNothing was sent.", file=stream)
             return EXIT_DEGRADED
         print(f"Asking {provider.display_name} whether the key works...", file=stream)
         health = run_event_loop(provider.health_check)

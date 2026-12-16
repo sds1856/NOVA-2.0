@@ -97,7 +97,8 @@ LATER = (
         "AI providers and API keys",
         "Not connected",
         Availability.LATER,
-        "Cloud providers arrive in M6, chat replies in M7. Nothing is sent today.",
+        "Set up in a console with nova --set-key; this window uses them from M7 and sends "
+        "nothing today.",
     ),
     InfoRow("Voice input", "Not available", Availability.LATER, "NOVA never opens a microphone."),
     InfoRow("Memory", "Not available", Availability.LATER, "NOVA does not store memories yet."),

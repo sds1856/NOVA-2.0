@@ -2,12 +2,13 @@
 
 A modular, privacy-first personal AI desktop assistant for Windows.
 
-> **Status:** Phase 01 - Foundation, milestone **M5 (AI layer)**.
+> **Status:** Phase 01 - Foundation, milestone **M6 (cloud AI adapters)**.
 > Configuration, secure logging, secret storage, the local database, connectivity
 > monitoring, the kernel (modules, events, supervised tasks, bounded shutdown), the
 > desktop window (`nova --gui`) and the AI layer (fallback router, local quota counting,
-> built-in commands) work. No AI provider is connected yet: cloud adapters arrive in M6
-> and chat replies in M7; voice, memory, vision and PC control come later.
+> built-in commands) and the free cloud AI services (Groq, Gemini, OpenRouter; console
+> only, opt-in) work. The chat window is wired to them in M7; voice, memory, vision and
+> PC control come later.
 
 ## Principles
 
@@ -45,7 +46,15 @@ uv run nova --run
 
 # 6. Open the desktop window (closing the window stops NOVA)
 uv run nova --gui
+
+# 7. Optional: answers from a free cloud AI service (see docs/ai-providers.md)
+uv run nova --set-key groq          # the key goes only to Windows Credential Manager
+uv run nova --ask "Hello, who are you?"
 ```
+
+NOVA contacts no AI service until you list one under `[ai] providers` in `config.toml`
+and save its key; [docs/ai-providers.md](docs/ai-providers.md) explains the set-up, the
+free-tier limits and what each service does with your messages.
 
 In the desktop window the Chat page already takes messages (Enter sends, Shift+Enter
 starts a new line), but NOVA is not connected to an AI yet: the first message of a
@@ -207,6 +216,7 @@ config/             config.example.toml: every setting, documented (never secret
 docs/adr/           architecture decision records
 docs/roadmap.md     status of every feature and the road to v0.1.0
 docs/modules.md     how to write a module
+docs/ai-providers.md  set-up, privacy, limits and troubleshooting of the cloud AI services
 docs/windows-manual-checklist.md   what a person checks on real Windows before a merge
 scripts/verify-m4.ps1              runs every automatable M4 check on a Windows PC
 ```

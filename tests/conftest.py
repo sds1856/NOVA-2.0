@@ -3,7 +3,8 @@
 * Every test gets its own temporary ``NOVA_HOME``, so tests never touch the real
   ``%LOCALAPPDATA%\\NOVA``.
 * A network guard records any connection or DNS lookup that is not loopback and fails
-  the test. NOVA must make no hidden network calls.
+  the test. NOVA must make no hidden network calls. Only tests marked ``live`` are
+  exempt, and those run only with LIVE_AI_TESTS=1 (never in CI).
 """
 
 from __future__ import annotations
@@ -57,9 +58,30 @@ class NetworkGuard:
             raise socket.gaierror(f"network guard: blocked DNS lookup of {host!r}")
 
 
+LIVE_TESTS_ENV = "LIVE_AI_TESTS"  # not NOVA_*: those are cleared for every test
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Tests marked ``live`` call real AI services: they run only when the person running
+    them sets LIVE_AI_TESTS=1 (never in CI) and has saved keys with ``nova --set-key``."""
+    import os
+
+    if os.environ.get(LIVE_TESTS_ENV) == "1":
+        return
+    skip = pytest.mark.skip(reason=f"live test: set {LIVE_TESTS_ENV}=1 to run it")
+    for item in items:
+        if item.get_closest_marker("live"):
+            item.add_marker(skip)
+
+
 @pytest.fixture(autouse=True)
-def network_guard(monkeypatch: pytest.MonkeyPatch) -> Iterator[NetworkGuard]:
+def network_guard(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[NetworkGuard]:
     guard = NetworkGuard()
+    if request.node.get_closest_marker("live"):  # opted in: real requests are the point
+        yield guard
+        return
     real_connect = socket.socket.connect
     real_connect_ex = socket.socket.connect_ex
     real_getaddrinfo = socket.getaddrinfo
