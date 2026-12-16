@@ -277,7 +277,7 @@ def test_backup_can_be_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     db.close()
 
 
-def test_a_v1_database_is_upgraded_to_v2_keeping_its_data(tmp_path: Path) -> None:
+def test_a_v1_database_is_upgraded_to_the_latest_keeping_its_data(tmp_path: Path) -> None:
     # What every M4 installation has: schema v1 with settings in it.
     db_path = tmp_path / "data" / "nova.db"
     db_path.parent.mkdir()
@@ -290,10 +290,30 @@ def test_a_v1_database_is_upgraded_to_v2_keeping_its_data(tmp_path: Path) -> Non
     db = Storage.open(db_path, backups_dir=tmp_path / "backups")
     try:
         assert db.migration.from_version == 1
-        assert db.schema_version == 2
+        assert db.schema_version == LATEST_VERSION
         assert db.migration.backup is not None  # the v1 file was copied first
         assert db.get_setting("ui:reduce_motion") == "on"
         assert db.get_meta("install_id") == install_id
         assert db.increment_counter("ai.requests.x", "2026-12-16") == 1
+    finally:
+        db.close()
+
+
+def test_a_v2_database_gains_chat_history_keeping_its_counts(tmp_path: Path) -> None:
+    # What every M5 and M6 installation has: schema v2 with usage counters.
+    db_path = tmp_path / "data" / "nova.db"
+    db_path.parent.mkdir()
+    conn = autocommit(db_path)
+    migrate(conn, migrations=MIGRATIONS[:2])
+    conn.execute("INSERT INTO usage_counters VALUES ('ai.requests.x', '2026-12-16', 7, 'now')")
+    conn.close()
+
+    db = Storage.open(db_path, backups_dir=tmp_path / "backups")
+    try:
+        assert (db.migration.from_version, db.schema_version) == (2, 3)
+        assert db.migration.backup is not None
+        assert db.get_counter("ai.requests.x", "2026-12-16") == 7
+        cid = db.create_conversation("first")
+        assert db.list_conversations()[0].id == cid
     finally:
         db.close()

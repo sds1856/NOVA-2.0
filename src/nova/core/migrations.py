@@ -65,6 +65,31 @@ MIGRATIONS: tuple[Migration, ...] = (
             ") STRICT",
         ),
     ),
+    Migration(
+        3,
+        "chat history: conversations and their messages",
+        (
+            # The user's conversations, on this PC only. Kept until the user deletes them
+            # (or for [history] keep_days). Never API keys: messages containing a saved
+            # key are refused before they are stored.
+            "CREATE TABLE conversations ("
+            " id INTEGER PRIMARY KEY, title TEXT NOT NULL,"
+            " created_at TEXT NOT NULL, updated_at TEXT NOT NULL"
+            ") STRICT",
+            "CREATE TABLE chat_messages ("
+            " id INTEGER PRIMARY KEY,"
+            " conversation_id INTEGER NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,"
+            " role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'nova')),"
+            " content TEXT NOT NULL,"
+            " provider_id TEXT,"
+            " state TEXT NOT NULL"
+            "  CHECK (state IN ('complete', 'streaming', 'stopped', 'interrupted', 'failed')),"
+            " created_at TEXT NOT NULL, updated_at TEXT NOT NULL"
+            ") STRICT",
+            "CREATE INDEX chat_messages_by_conversation ON chat_messages (conversation_id, id)",
+            "CREATE INDEX conversations_by_update ON conversations (updated_at)",
+        ),
+    ),
 )
 
 LATEST_VERSION = MIGRATIONS[-1].version
