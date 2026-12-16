@@ -182,6 +182,7 @@ src/nova/
     provider.py       the AIProvider interface every backend implements
     router.py         fallback chain, circuit breaker, one retry, local-only, offline
     quota.py          counts requests per provider per day (each provider's own midnight)
+    offline.py        built-in commands without AI (/help, /time, ...); honest "AI unavailable"
     providers/        one adapter per provider (from M6)
   modules/          features (chat; later voice, memory, vision, PC control)
     builtin.py        the explicit list of built-in modules (no plugins)
