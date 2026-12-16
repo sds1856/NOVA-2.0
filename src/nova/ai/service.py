@@ -20,7 +20,7 @@ from nova.ai.errors import NoProviderAvailableError
 from nova.ai.offline import OfflineResponder
 from nova.ai.provider import AIProvider
 from nova.ai.quota import CounterStore, DailyAllowance, QuotaTracker
-from nova.ai.router import AIRouter, ProviderState, ProviderStatus
+from nova.ai.router import AIRouter, ProviderState, ProviderStatus, QuotaGate
 from nova.ai.types import ChatMessage, ChatOptions, ProviderKind, Role
 from nova.core.connectivity import ConnectivityMonitor, ConnectivityState
 from nova.core.health import ServiceState
@@ -48,6 +48,9 @@ class ReplyPart:
         )
 
 
+RouterFactory = Callable[[Sequence[AIProvider], QuotaGate | None], AIRouter]
+
+
 class AIService:
     def __init__(
         self,
@@ -56,10 +59,31 @@ class AIService:
         responder: OfflineResponder,
         quota: QuotaTracker | None = None,
         problems: Sequence[str] = (),
+        router_factory: RouterFactory | None = None,
+        quota_factory: Callable[[Mapping[str, DailyAllowance]], QuotaTracker] | None = None,
     ) -> None:
         self._router = router
         self._responder = responder
         self._quota = quota
+        self._problems = tuple(problems)
+        self._router_factory = router_factory
+        self._quota_factory = quota_factory
+
+    def reconfigure(
+        self,
+        providers: Sequence[AIProvider],
+        *,
+        allowances: Mapping[str, DailyAllowance] | None = None,
+        problems: Sequence[str] = (),
+    ) -> None:
+        """Use a new provider list (e.g. after the Providers page changed it). Call on the
+        thread that runs the AI layer, between replies; a reply already streaming keeps
+        the providers it started with. Health and cooldowns start fresh."""
+        if self._router_factory is None:
+            raise RuntimeError("This AI service cannot be reconfigured")
+        if self._quota_factory is not None:
+            self._quota = self._quota_factory(dict(allowances or {}))
+        self._router = self._router_factory(providers, self._quota)
         self._problems = tuple(problems)
 
     @property
@@ -157,13 +181,33 @@ def create_ai_service(
     not lock cloud AI out for good, so the providers' own cooldowns handle it. Every
     cloud failure or success is still reported to the monitor as a passive signal.
     """
-    quota = QuotaTracker(store, dict(allowances or {}))
-    router = AIRouter(
-        providers,
-        local_only=local_only,
-        is_offline=lambda: connectivity.active and connectivity.state is ConnectivityState.OFFLINE,
-        network=connectivity,
-        quota=quota,
+
+    def make_router(chain: Sequence[AIProvider], gate: QuotaGate | None) -> AIRouter:
+        return AIRouter(
+            chain,
+            local_only=local_only,
+            is_offline=lambda: (
+                connectivity.active and connectivity.state is ConnectivityState.OFFLINE
+            ),
+            network=connectivity,
+            quota=gate,
+        )
+
+    def make_quota(limits: Mapping[str, DailyAllowance]) -> QuotaTracker:
+        return QuotaTracker(store, dict(limits))
+
+    quota = make_quota(allowances or {})
+    holder: list[AIService] = []
+    responder = OfflineResponder(
+        providers=lambda: holder[0].status(), status=status, settings=settings
     )
-    responder = OfflineResponder(providers=router.status, status=status, settings=settings)
-    return AIService(router=router, responder=responder, quota=quota, problems=problems)
+    service = AIService(
+        router=make_router(providers, quota),
+        responder=responder,
+        quota=quota,
+        problems=problems,
+        router_factory=make_router,
+        quota_factory=make_quota,
+    )
+    holder.append(service)
+    return service
