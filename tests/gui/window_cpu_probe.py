@@ -1,7 +1,8 @@
 """Measures the idle CPU of the whole main window on the Chat page (run in its own
 process by test_chat_cpu.py): the animated orb, the text cursor blinking in the message
 field, the docked status panel receiving a new snapshot every second (as from the real
-backend) and, with ``conversation``, a 20-message conversation on screen.
+backend) and, with ``conversation``, a 20-message conversation on screen (10 questions,
+each with a reply played by the scripted test backend).
 
 Prints one JSON line. The scale is set by the caller through QT_SCALE_FACTOR.
 Usage: python -m tests.gui.window_cpu_probe SECONDS empty|conversation
@@ -25,21 +26,30 @@ def main() -> None:
     mode = sys.argv[2]
     app = QApplication(["nova-window-probe", *OFFSCREEN_ARGV[1:]])
     from nova.ui import platform
+    from nova.ui.contracts import ChatMessageView, ChatUpdate, ChatUpdateKind
     from nova.ui.main_window import MainWindow
     from tests.gui.fakes import FakeBackend
     from tests.ui.snapshots import snapshot
 
     platform.system_prefers_reduced_motion = lambda: False  # measure the animated orb
-    window = MainWindow(FakeBackend(snapshot()))
+    backend = FakeBackend(snapshot())
+    window = MainWindow(backend)
     window.resize(1440, 900)
     window.show()
     window.activateWindow()
     window.apply_status(snapshot())  # idle
     page = window.chat_page
     if mode == "conversation":
-        for number in range(19):  # 19 messages and the notice
+        for number in range(10):  # 10 questions and 10 replies
             page.input_bar.editor.setPlainText(f"Message number {number}, with a few words.")
             page.input_bar.submit()
+            cid = page.chat.conversation_id
+            assert cid is not None
+            text = f"Reply number {number}, a little longer than the question it answers."
+            view = ChatMessageView(1000 + number, "assistant", "Alpha AI", text, "complete", "a")
+            backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_STARTED, cid, view))
+            backend.publish_chat(ChatUpdate(ChatUpdateKind.REPLY_FINISHED, cid, view))
+            backend.publish_chat(ChatUpdate(ChatUpdateKind.IDLE, cid))
     page.focus_input()  # the text cursor blinks while measuring
 
     # Like the real backend: a new snapshot every second (uptime and counters move).
