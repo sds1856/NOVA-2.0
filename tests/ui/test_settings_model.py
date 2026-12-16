@@ -49,10 +49,15 @@ def test_every_source_has_words() -> None:
 def test_future_features_are_marked_as_later_and_promise_nothing() -> None:
     assert {row.availability for row in vm.LATER} == {Availability.LATER}
     labels = [row.label for row in vm.LATER]
-    assert labels == ["AI providers and API keys", "Voice input", "Memory"]
+    assert labels == ["Voice input", "Memory"]  # AI services moved to their own card (M7)
     assert all(row.value.startswith("Not ") for row in vm.LATER)
-    assert "sends nothing today" in vm.LATER[0].detail
-    assert "never opens a microphone" in vm.LATER[1].detail
+    assert "never opens a microphone" in vm.LATER[0].detail
+
+
+def test_chat_history_says_where_it_is_kept() -> None:
+    row = next(r for r in vm.PRIVACY_FIXED if r.label == "Chat history")
+    assert row.value == "Saved on this PC"
+    assert "delete" in row.detail
 
 
 def test_only_later_rows_are_marked_later() -> None:

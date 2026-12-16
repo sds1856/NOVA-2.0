@@ -95,6 +95,23 @@ def shortcut(window: MainWindow, number: int) -> None:
 
 # ---------------------------------------------------------------- focus order
 
+# The AI services card with the fake backend: Alpha AI is on with a key, Beta AI is off
+# without one (so its Remove key and Check key buttons are disabled and skipped).
+AI_SERVICE_CONTROLS = [
+    "Use Alpha AI",
+    "Alpha AI API key",
+    "Save the Alpha AI key",
+    "Remove the Alpha AI key",
+    "Check the Alpha AI key",
+    "Alpha AI model",
+    "Save the Alpha AI model",
+    "Use Beta AI",
+    "Beta AI API key",
+    "Save the Beta AI key",
+    "Beta AI model",
+    "Save the Beta AI model",
+]
+
 
 @pytest.mark.parametrize(
     ("number", "first", "order"),
@@ -109,7 +126,13 @@ def shortcut(window: MainWindow, number: int) -> None:
         (
             4,
             "Reduce motion: System",
-            ["System status details", "Settings", "Settings sections", "Reduce motion: System"],
+            [
+                *AI_SERVICE_CONTROLS,
+                "System status details",
+                "Settings",
+                "Settings sections",
+                "Reduce motion: System",
+            ],
         ),
     ],
 )  # fmt: skip

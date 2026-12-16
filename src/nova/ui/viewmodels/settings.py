@@ -87,19 +87,12 @@ PRIVACY_FIXED = (
     ),
     InfoRow(
         "Chat history",
-        "Not saved",
+        "Saved on this PC",
         Availability.ACTIVE,
-        "The conversation is kept in memory and gone when NOVA closes.",
+        "In NOVA's database until you delete it (Chat > History) or [history] keep_days.",
     ),
 )
 LATER = (
-    InfoRow(
-        "AI providers and API keys",
-        "Not connected",
-        Availability.LATER,
-        "Set up in a console with nova --set-key; this window uses them from M7 and sends "
-        "nothing today.",
-    ),
     InfoRow("Voice input", "Not available", Availability.LATER, "NOVA never opens a microphone."),
     InfoRow("Memory", "Not available", Availability.LATER, "NOVA does not store memories yet."),
 )

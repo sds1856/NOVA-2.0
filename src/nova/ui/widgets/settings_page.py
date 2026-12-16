@@ -1,9 +1,10 @@
-"""The Settings page (M4.8).
+"""The Settings page (M4.8, M7.5).
 
-Five cards: Appearance, Animation and Accessibility, System Preferences, Configuration
-(read-only) and Privacy and Connectivity. Only ``reduce_motion`` and ``tray_icon`` can
-be changed; each change goes through ``Backend.save_preferences`` (validated, saved in
-NOVA's database under ``ui:`` keys). A refused or failed save keeps the previous value,
+Six cards: Appearance, Animation and Accessibility, System Preferences, AI services,
+Configuration (read-only) and Privacy and Connectivity. ``reduce_motion`` and
+``tray_icon`` go through ``Backend.save_preferences`` (validated, saved in NOVA's
+database under ``ui:`` keys); the AI services card has its own commands
+(``providers_card``). A refused or failed save keeps the previous value,
 puts the control back and says why; the window never crashes over a setting.
 """
 
@@ -41,6 +42,7 @@ from nova.ui.viewmodels.status_panel import status_panel_model
 from nova.ui.widgets.announce import announce
 from nova.ui.widgets.controls import Badge, SegmentedControl, ToggleSwitch
 from nova.ui.widgets.glass import GlassPanel
+from nova.ui.widgets.providers_card import ProvidersSection
 
 logger = logging.getLogger("nova.ui")
 COLUMN_MAX = 820
@@ -168,6 +170,7 @@ class SettingsPage(QWidget):
         self._build_appearance()
         self._build_motion()
         self._build_system()
+        self._build_ai(backend)
         self._build_configuration(backend.configuration())
         self._build_privacy()
         self._cards.addStretch(1)
@@ -221,6 +224,13 @@ class SettingsPage(QWidget):
         card.body.addLayout(reset_row)
         self._cards.addWidget(card)
 
+    def _build_ai(self, backend: Backend) -> None:
+        card = Card("AI services", self.column)
+        self.ai_card = card
+        self.providers = ProvidersSection(backend, card)
+        card.body.addWidget(self.providers)
+        self._cards.addWidget(card)
+
     def _build_configuration(self, view: ConfigurationView) -> None:
         card = Card("Configuration", self.column, badge=vm.Availability.READ_ONLY)
         self.configuration_card = card
@@ -270,7 +280,11 @@ class SettingsPage(QWidget):
     def _build_privacy(self) -> None:
         card = Card("Privacy and Connectivity", self.column)
         card.body.addWidget(
-            _label("Information only: there is nothing to connect or set up yet.", card, "faint")
+            _label(
+                "Information only. AI services are set up in the AI services card above.",
+                card,
+                "faint",
+            )
         )
         live = QWidget(card)
         grid = QGridLayout(live)
@@ -331,6 +345,7 @@ class SettingsPage(QWidget):
 
     def apply_status(self, snapshot: StatusSnapshot | None) -> None:
         """The live network and privacy state, the same words as the status panel."""
+        self.providers.refresh()
         model = status_panel_model(snapshot)
         network, privacy = model.row("network"), model.row("privacy")
         for label, text in (

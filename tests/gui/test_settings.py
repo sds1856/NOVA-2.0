@@ -99,11 +99,12 @@ def page_text(widget: QWidget) -> str:
 # ---------------------------------------------------------------- layout
 
 
-def test_the_page_has_the_five_sections_in_order(page: SettingsPage) -> None:
+def test_the_page_has_the_six_sections_in_order(page: SettingsPage) -> None:
     assert card_titles(page) == [
         "Appearance",
         "Animation and Accessibility",
         "System Preferences",
+        "AI services",
         "Configuration",
         "Privacy and Connectivity",
     ]
@@ -120,20 +121,24 @@ def test_active_read_only_and_later_features_are_labelled(page: SettingsPage) ->
     badges = [b.text() for b in page.findChildren(settings_page.Badge)]
     assert "Active" in badges
     assert "Read-only" in badges
-    assert badges.count("Later milestone") == 3
+    assert badges.count("Later milestone") == 2  # voice input and memory
     text = page_text(page)
     assert "Reserved for later milestones" in text
-    assert "AI providers and API keys" in text
+    assert "AI providers and API keys" not in text  # no longer "later": its own card
 
 
-def test_only_the_two_approved_preferences_have_controls(page: SettingsPage) -> None:
+def test_only_the_approved_preferences_and_ai_services_have_controls(
+    page: SettingsPage,
+) -> None:
     from nova.ui.widgets.controls import Segment, ToggleSwitch
 
+    rows = page.providers.rows.values()
     toggles = page.findChildren(ToggleSwitch)
     segments = page.findChildren(Segment)
-    assert toggles == [page.tray]
+    assert toggles == [page.tray, *(row.switch for row in rows)]
     assert sorted(s.text() for s in segments) == ["Off", "On", "System"]
-    assert page.findChildren(QLineEdit) == []
+    fields = {row.key_field for row in rows} | {row.model_field for row in rows}
+    assert set(page.findChildren(QLineEdit)) == fields  # only in the AI services card
     assert page.findChildren(QTextEdit) == []
     assert page.findChildren(QPlainTextEdit) == []
 
