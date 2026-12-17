@@ -37,6 +37,7 @@ STATE_TEXT = {
     "local_only": "Off: local only",
     "offline": "Offline",
     "not_in_use": "Off",
+    "applying": "Applying the change...",
 }
 
 

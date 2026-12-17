@@ -38,7 +38,7 @@ from nova.ai.providers import (
     known_provider_ids,
     preset,
 )
-from nova.ai.router import AIRouter
+from nova.ai.router import AIRouter, ProviderStatus
 from nova.ai.service import AIService
 from nova.core.config import AIProviderOptions, NovaSettings
 from nova.core.errors import NovaError
@@ -228,7 +228,11 @@ class ChatRuntime:
         self._live: dict[tuple[int, int], _Live] = {}
         self._checks: dict[str, str] = {}
         self._keys: dict[str, bool] = {pid: self._has_key(pid) for pid in known_provider_ids()}
-        self._view = self._build_view()
+        # Read from the AI service on the kernel thread only (refresh_providers); the view
+        # itself can be rebuilt on any thread from the saved settings and these.
+        self._statuses: dict[str, ProviderStatus] = {}
+        self._service_problems: tuple[str, ...] = ()
+        self._view = self.refresh_providers()
 
     # ------------------------------------------------------------ conversations
 
@@ -455,7 +459,19 @@ class ChatRuntime:
             return self._view
 
     def refresh_providers(self) -> ProvidersView:
-        """Rebuild the providers view. Call on the kernel thread (or before it starts)."""
+        """Read the AI service's state and rebuild the providers view. Call on the
+        kernel thread (or before it starts)."""
+        service = self._service()
+        statuses = {s.provider_id: s for s in service.status()}
+        problems = tuple(_text(p) for p in service.problems)
+        with self._lock:
+            self._statuses = statuses
+            self._service_problems = problems
+        return self._rebuild_view()
+
+    def _rebuild_view(self) -> ProvidersView:
+        """The view from the saved settings and the last known states (any thread), so
+        the AI services card shows a change at once, before the kernel applies it."""
         view = self._build_view()
         with self._lock:
             self._view = view
@@ -463,10 +479,11 @@ class ChatRuntime:
 
     def _build_view(self) -> ProvidersView:
         plan = self._prefs.load()
-        statuses = {s.provider_id: s for s in self._service().status()}
         order = [c.provider_id for c in plan.choices]
         models = {c.provider_id: c.model for c in plan.choices}
         with self._lock:
+            statuses = dict(self._statuses)
+            service_problems = self._service_problems
             checks = dict(self._checks)
             keys = dict(self._keys)
         views: list[ProviderView] = []
@@ -482,6 +499,8 @@ class ChatRuntime:
             in_use = pid in order
             if status is not None:
                 state, reason = status.state.value, _text(status.reason)
+            elif in_use:  # just switched on: the kernel thread applies it next
+                state, reason = "applying", ""
             else:
                 state, reason = "not_in_use", "Not in the list, so NOVA never contacts it."
             views.append(
@@ -500,7 +519,6 @@ class ChatRuntime:
                     last_check=checks.get(pid, ""),
                 )
             )
-        service_problems = tuple(_text(p) for p in self._service().problems)
         return ProvidersView(
             providers=tuple(views),
             local_only=self._settings.privacy.local_only,
@@ -615,6 +633,7 @@ class ChatRuntime:
             with self._lock:
                 self._checks.pop(provider_id, None)
             return ActionResult(False, NOT_RUNNING)
+        self._rebuild_view()
         return ActionResult(True, f"Asking {found.display_name} whether the key works...")
 
     def reset_providers(self) -> ActionResult:
@@ -641,6 +660,7 @@ class ChatRuntime:
     def _apply(self, message: str) -> ActionResult:
         """Use the changed settings: on the kernel thread, between replies."""
         if self._submit(self.reconfigure):
+            self._rebuild_view()
             return ActionResult(True, message)
         self.refresh_providers()
         return ActionResult(True, f"{message} It applies when NOVA next starts.")

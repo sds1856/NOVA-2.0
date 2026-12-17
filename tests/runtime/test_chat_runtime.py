@@ -329,6 +329,25 @@ async def test_the_order_is_saved_and_used_at_once(db: Storage) -> None:
     assert h.runtime.providers().source == "default"
 
 
+async def test_the_card_sees_a_change_at_once_before_the_kernel_applies_it(
+    db: Storage,
+) -> None:
+    # Found by the M4-M7 verification probe: the view was rebuilt only on the kernel
+    # thread, so for up to a second the card showed the old list (the switch flipped
+    # back and Move up did nothing).
+    h = Harness(db)
+    assert h.runtime.set_provider_order((FIRST, SECOND)).ok
+    view = h.runtime.providers()  # the kernel thread has not run yet
+    assert [(p.provider_id, p.in_use, p.position) for p in view.providers[:2]] == [
+        (FIRST, True, 1),
+        (SECOND, True, 2),
+    ]
+    assert {p.state for p in view.providers[:2]} == {"applying"}
+    assert h.service.status() == ()  # not applied yet
+    await h.settle()
+    assert [p.state for p in h.runtime.providers().providers[:2]] == ["not_set_up"] * 2
+
+
 async def test_an_invalid_order_changes_nothing(db: Storage) -> None:
     h = Harness(db)
     assert not h.runtime.set_provider_order(("no-such-service",)).ok
