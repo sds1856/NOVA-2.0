@@ -8,6 +8,7 @@ The probe blocks and records any non-loopback connection itself; see m7_probe.py
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -36,7 +37,9 @@ def run_phase(phase: str, home: Path, state: Path, scale: str = "1") -> str:
     out = proc.stdout + proc.stderr
     assert env["NOVA_VERIFY_CANARY"] not in out  # the probe never prints the fake key
     print(out)  # shown with -rA in the CI log
-    assert proc.returncode == 0, out
+    sigkill: int | None = getattr(signal, "SIGKILL", None)  # not on Windows
+    ended = phase == "crash" and sigkill is not None and proc.returncode == -sigkill
+    assert proc.returncode == 0 or ended, out
     assert "RESULT: PASS" in out, out
     assert "CHECK" in out, out
     assert " FAIL |" not in out, out

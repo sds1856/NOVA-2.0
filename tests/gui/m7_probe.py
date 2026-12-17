@@ -14,7 +14,7 @@ and ``final`` share one home: they are NOVA started, stopped and started again):
                scripted test service streams replies; Stop, Retry, New chat, History,
                Delete all (cancelled), key-shaped messages refused; NOVA is closed while
                a reply streams.
-* ``crash``   the process ends abruptly (``os._exit``) while a reply streams.
+* ``crash``   the process is ended abruptly (like "End task") while a reply streams.
 * ``reopen``  after the restart: history, states ("cut off"), Retry, Delete all.
 * ``final``   after one more restart: nothing is left.
 * ``privacy`` ``local_only = true`` with Groq switched on and a (fake) key saved through
@@ -49,8 +49,9 @@ folder (config, logs, database and its WAL), in every text of the window and in 
 chat history. This probe never prints it.
 
 Output: one ``CHECK <id> PASS|FAIL | <title> | <detail>`` line per check, then
-``RESULT: PASS`` or ``RESULT: FAIL``; exit code 0 or 1 (``crash`` exits on purpose
-while streaming, after printing its checks).
+``RESULT: PASS`` or ``RESULT: FAIL``; exit code 0 or 1. ``crash`` ends itself on
+purpose while a reply streams, after printing its checks, as Task Manager's "End task"
+would (TerminateProcess on Windows, SIGKILL elsewhere).
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ import io
 import json
 import os
 import secrets
+import signal
 import socket
 import sqlite3
 import sys
@@ -1065,6 +1067,20 @@ def run_phase(phase: str, home: Path, state: Path, canary: str) -> Outcome:
     return Outcome(report)
 
 
+def end_abruptly(ok: bool) -> None:
+    """End this process at once, as Task Manager's "End task" would: no shutdown, no
+    cleanup, nothing flushed by NOVA. Exit code 0 on Windows if the checks before it
+    passed (1 otherwise); killed by SIGKILL elsewhere."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32: Any = getattr(ctypes, "windll").kernel32  # noqa: B009 - Windows only
+        kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 0 if ok else 1)
+    os.kill(os.getpid(), signal.SIGKILL)  # pyright: ignore[reportAttributeAccessIssue]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.gui.m7_probe")
     parser.add_argument("phase", choices=sorted(PHASES))
@@ -1080,9 +1096,7 @@ def main(argv: list[str] | None = None) -> int:
     out.write_text(json.dumps(report.results, indent=2), encoding="utf-8")
     print("RESULT:", "PASS" if report.ok else "FAIL", flush=True)
     if outcome.crashed:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(0 if report.ok else 1)  # abrupt on purpose: no shutdown, no cleanup
+        end_abruptly(report.ok)
     return 0 if report.ok else 1
 
 
