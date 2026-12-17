@@ -63,8 +63,7 @@
     -SkipCpu, -CpuGate      leave out the CPU steps, or judge them (default: observed).
     -IncludePackaging       also build the wheel (may download uv_build from pypi.org).
     -NetworkSeconds N       how long each network watch lasts (default 45).
-    -ExpectedBranch NAME    the branch to verify (default m7-chat-integration; CI passes
-                            HEAD for its detached checkout).
+    -ExpectedBranch NAME    the branch to verify (default m7-chat-integration).
 
 .EXAMPLE
   cd C:\path\to\NOVA-2.0

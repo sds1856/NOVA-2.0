@@ -1078,7 +1078,8 @@ def end_abruptly(ok: bool) -> None:
 
         kernel32: Any = getattr(ctypes, "windll").kernel32  # noqa: B009 - Windows only
         kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 0 if ok else 1)
-    os.kill(os.getpid(), signal.SIGKILL)  # pyright: ignore[reportAttributeAccessIssue]
+    sigkill: int = getattr(signal, "SIGKILL")  # noqa: B009 - not on Windows (handled above)
+    os.kill(os.getpid(), sigkill)
 
 
 def main(argv: list[str] | None = None) -> int:

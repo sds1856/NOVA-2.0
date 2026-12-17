@@ -31,7 +31,7 @@ jobs:
         shell: powershell
         run: >-
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-m4-m7.ps1
-          -ExpectedBranch HEAD -NetworkSeconds 20
+          -ExpectedBranch ${{ github.ref_name }} -NetworkSeconds 20
       - name: Upload the summary and shareable logs
         if: always()
         uses: actions/upload-artifact@v4
