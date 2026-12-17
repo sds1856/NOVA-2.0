@@ -1076,8 +1076,11 @@ def end_abruptly(ok: bool) -> None:
     if sys.platform == "win32":
         import ctypes
 
-        kernel32: Any = getattr(ctypes, "windll").kernel32  # noqa: B009 - Windows only
+        kernel32: Any = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)  # noqa: B009
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p  # a 64-bit handle
+        kernel32.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
         kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 0 if ok else 1)
+        raise SystemExit(f"TerminateProcess failed (error {ctypes.get_last_error()})")
     sigkill: int = getattr(signal, "SIGKILL")  # noqa: B009 - not on Windows (handled above)
     os.kill(os.getpid(), sigkill)
 
