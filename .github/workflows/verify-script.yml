@@ -1,0 +1,45 @@
+name: Verify script (M4-M7)
+
+# Runs scripts/verify-m4-m7.ps1 - the script the owner runs on their own PC - on a
+# Windows runner with Windows PowerShell 5.1, so the script itself is verified before
+# anyone relies on it. Only when the script, its probe or this workflow change.
+# No API key and no paid service: live AI tests stay NOT VERIFIED here.
+on:
+  push:
+    paths:
+      - scripts/verify-m4-m7.ps1
+      - tests/gui/m7_probe.py
+      - .github/workflows/verify-script.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: Install (locked)
+        run: uv sync --locked
+      - name: Windows PowerShell version
+        shell: powershell
+        run: $PSVersionTable.PSVersion.ToString()
+      - name: Run the verification script (Windows PowerShell 5.1)
+        shell: powershell
+        run: >-
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-m4-m7.ps1
+          -ExpectedBranch HEAD -NetworkSeconds 20
+      - name: Upload the summary and shareable logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-m4-m7-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            C:\nova-verify\auto-m4-m7\run-*\share
+            C:\nova-verify\auto-m4-m7\run-*\summary.md
+            C:\nova-verify\auto-m4-m7\run-*\probe\*.png
+          if-no-files-found: warn
+          retention-days: 14

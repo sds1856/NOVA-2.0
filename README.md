@@ -199,6 +199,30 @@ uv run ruff format .        # format
 uv run pyright              # strict type check
 ```
 
+## Verify NOVA on your Windows PC (M4-M7)
+
+One command, from the project folder in Windows PowerShell (5.1 or later), updates the
+checkout to `m7-chat-integration` and runs every check that can be automated:
+
+```powershell
+git fetch origin; git switch m7-chat-integration; git pull --ff-only; uv sync --frozen; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-m4-m7.ps1
+```
+
+It needs no API key, no account and no payment. NOVA windows open for a few seconds; do
+not type or click while it runs (about 15-25 minutes). Everything it writes goes to
+`C:\nova-verify\auto-m4-m7\run-<time>\`: `summary.md` groups every check as AUTOMATED
+PASS, FAIL, BLOCKED, MANUAL REQUIRED, UNSUPPORTED or NOT VERIFIED and maps it to the
+twelve verification areas; `share\` is a copy with your user and computer names
+replaced. Your real data folder (`%LOCALAPPDATA%\NOVA`), your running NOVA and NOVA's
+keys in Credential Manager are not touched (the script proves it at the end).
+
+The chat checks use a scripted test service: every reply says "[scripted test reply -
+not AI]" and is labelled "Scripted test service (not AI)". A real AI service is checked
+only with `-LiveProviders`, after you saved a free key yourself (`nova --set-key groq`);
+without it, live use is reported NOT VERIFIED. What only a person can judge (what
+Narrator says, the tray, snapping, a second monitor) is listed as MANUAL REQUIRED, with
+the steps in [docs/windows-manual-checklist.md](docs/windows-manual-checklist.md).
+
 ## Project layout
 
 ```
@@ -256,7 +280,8 @@ docs/roadmap.md     status of every feature and the road to v0.1.0
 docs/modules.md     how to write a module
 docs/ai-providers.md  set-up, privacy, limits and troubleshooting of the cloud AI services
 docs/windows-manual-checklist.md   what a person checks on real Windows before a merge
-scripts/verify-m4.ps1              runs every automatable M4 check on a Windows PC
+scripts/verify-m4-m7.ps1           runs every automatable M4-M7 check on a Windows PC
+scripts/verify-m4.ps1              the earlier M4-only version (kept for comparison)
 ```
 
 ## Dependencies and licenses

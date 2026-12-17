@@ -52,6 +52,7 @@ is the development container. Neither replaces the manual checks in
 | M5.5 AI service wired into NOVA | `m5-ai-layer` | Complete | `b6d6812`, Windows CI run 49813088212: success, 1292 passed, 10 skipped; `nova --diagnose` all OK with the `ai` entry |
 | M6 Cloud provider adapters | `m6-cloud-adapters` | Implemented; see the M6 report | `bfe6b35` M6.1, `b636101` M6.2, M6.3 docs and live tests |
 | M7 Chat, history, provider settings | `m7-chat-integration` | Implemented, **not merged**; see the M7 report | `e8b427b` M7.1, `0e2cedc` M7.2, `2687c74` M7.3, `8bf549d` M7.4, `a3ab3c2`/`45a0998` M7.5, M7.6 docs |
+| M4-M7 Windows verification | `m7-chat-integration` | Script ready (`scripts/verify-m4-m7.ps1`); awaits the owner's run on a real PC | its own Windows CI workflow runs the same script |
 | M8 Hardening, installer, docs, `v0.1.0` | | Not started (needs the installer decision) | |
 
 `m5-ai-layer` starts at `e476873`, the head of `m4-desktop-shell`; nothing is merged

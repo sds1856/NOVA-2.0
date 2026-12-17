@@ -1,4 +1,4 @@
-# Windows manual verification checklist (desktop shell M4, cloud AI M6)
+# Windows manual verification checklist (desktop shell M4, cloud AI M6, chat M7)
 
 Automated tests cover most of the desktop window (see "What is already automated" at
 the end). This checklist is for what only a person on a real Windows PC can judge:
@@ -174,12 +174,23 @@ created for this test (see [ai-providers.md](ai-providers.md)); never a paid one
   (`tests/integration/test_packaging.py`).
 - No external network traffic by default: only loopback is allowed, every other connection and DNS lookup fails the test (`tests/integration/test_no_network.py`).
 
-All of the automatable checks can be run locally in one command from the project
-folder (Windows PowerShell 5.1 or later). It writes only under
-`C:\nova-verify\auto-m4`, never touches NOVA's real data folder or a running NOVA,
-and lists what still needs a person (MANUAL REQUIRED) or this PC cannot do
-(UNSUPPORTED) without marking it as passed:
+All of the automatable M4-M7 checks can be run locally in one command from the project
+folder (Windows PowerShell 5.1 or later), with no API key and no payment. It writes only
+under `C:\nova-verify\auto-m4-m7`, never touches NOVA's real data folder, a running
+NOVA or NOVA's keys in Credential Manager, and lists what still needs a person (MANUAL
+REQUIRED), what this PC cannot do (UNSUPPORTED) and what needs a real free key (NOT
+VERIFIED) without marking any of them as passed:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-m4.ps1
+git fetch origin; git switch m7-chat-integration; git pull --ff-only; uv sync --frozen; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-m4-m7.ps1
 ```
+
+Its chat checks (`tests/gui/m7_probe.py`) drive NOVA's real window, kernel thread and
+database with a scripted test service whose replies say "[scripted test reply - not
+AI]": streaming, Stop, Retry, New chat, History, Delete all, restarts (also after an
+abrupt end), `local_only` with a configured service and a saved fake key, a service
+without a key, and the layout at 100, 125, 150 and 200 %. Every connection other than
+loopback is blocked and reported, and the fake key is searched for in every file the run
+wrote. Steps 10.1 to 10.4 and 10.8 to 10.10 above are covered by it; 10.5 to 10.7 need
+a real free key and stay a manual check. `scripts\verify-m4.ps1` is the earlier
+M4-only version.
