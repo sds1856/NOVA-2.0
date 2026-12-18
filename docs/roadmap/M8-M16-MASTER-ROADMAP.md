@@ -1,6 +1,10 @@
 # NOVA 2.0: M8-M16 Master Roadmap
 
-Status: **PLANNING ONLY. Nothing here is implemented, and implementation has not started.**
+Status: **APPROVED AND LOCKED by the owner on 18 Dec 2026 (revision 2, commit `a951749`).**
+**PLANNING ONLY. Nothing here is implemented, and implementation has not started.**
+Approving the roadmap does not start M8. Each milestone still needs its own explicit
+approval. ADR-0010, ADR-0011 and ADR-0012 remain *Proposed* until M8.1, where the owner
+accepts them. Changing this roadmap later requires a new revision approved by the owner.
 Written 18 Dec 2026 on branch `m8-m16-planning`, based on `m7-chat-integration` at
 `560c380`. **Revision 2** (same day) applies the owner's review of `81da970`:
 - permissions;
