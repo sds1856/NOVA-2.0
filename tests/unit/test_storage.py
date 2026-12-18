@@ -375,6 +375,21 @@ def test_old_counters_are_pruned() -> None:
         db.close()
 
 
+def test_a_counter_keeps_the_time_its_caller_gives() -> None:
+    db = Storage.in_memory()
+    try:
+        db.increment_counter("ai.requests.a", "2000-01-01", updated_at="2000-01-01T05:30:00+05:30")
+        # stored as UTC: older than one second later, newer than one second earlier
+        assert db.prune_counters("1999-12-31T23:59:59+00:00") == 0
+        assert db.prune_counters("2000-01-01T00:00:01+00:00") == 1
+        for bad in ("yesterday", "2000-01-01T00:00:00"):  # not ISO; no time zone
+            with pytest.raises(ValueError, match="updated_at"):
+                db.increment_counter("ai.requests.a", "2000-01-01", updated_at=bad)
+        assert db.get_counter("ai.requests.a", "2000-01-01") == 0
+    finally:
+        db.close()
+
+
 def test_a_closed_database_refuses_counters_with_a_storage_error() -> None:
     db = Storage.in_memory()
     db.close()

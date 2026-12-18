@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from nova.ai.quota import DailyAllowance, QuotaTracker
+from nova.ai.quota import KEEP_DAYS, DailyAllowance, QuotaTracker
 from nova.ai.router import AIRouter, ProviderState
 from nova.ai.types import ChatMessage, Role
 from nova.core.storage import Storage
@@ -129,7 +129,43 @@ def test_old_counts_are_deleted(db: Storage) -> None:
     quota = tracker(db, clock, a=DailyAllowance(5))
     quota.record_request("a")
     assert quota.prune() == 0  # written just now
-    assert quota.prune(keep_days=-1) == 1
+    assert quota.prune(keep_days=0) == 0  # updated this very second: kept
+    clock.now += timedelta(days=KEEP_DAYS).total_seconds()
+    assert quota.prune() == 0  # exactly KEEP_DAYS old: kept
+    clock.now += 1
+    assert quota.prune() == 1  # older than KEEP_DAYS: deleted
+    assert quota.used("a") == 0
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        "2000-01-01T00:00:00+00:00",  # long before the real date
+        "2099-06-01T00:00:00+00:00",  # long after it
+    ],
+)
+def test_pruning_follows_the_trackers_clock_not_the_wall_clock(db: Storage, start: str) -> None:
+    # Regression: counters were stamped with the wall clock but pruned with the
+    # tracker's clock, so whether an old count was deleted depended on the real date
+    # (test_old_counts_are_deleted failed on a PC after 2026-12-17 12:00 UTC).
+    clock = Clock(start)
+    quota = tracker(db, clock, a=DailyAllowance(5))
+    quota.record_request("a")
+    assert quota.prune() == 0  # just written, whatever the real date is
+    assert quota.used("a") == 1
+    clock.now += timedelta(days=KEEP_DAYS + 1).total_seconds()
+    assert quota.prune() == 1
+
+
+@pytest.mark.parametrize("keep_days", [-1, -35])
+def test_a_negative_keep_days_is_refused_and_nothing_is_deleted(
+    db: Storage, keep_days: int
+) -> None:
+    quota = tracker(db, Clock("2026-12-16T12:00:00+00:00"), a=DailyAllowance(5))
+    quota.record_request("a")
+    with pytest.raises(ValueError, match="0 or more"):
+        quota.prune(keep_days=keep_days)
+    assert quota.used("a") == 1
 
 
 async def test_the_router_switches_provider_before_the_allowance_runs_out(db: Storage) -> None:

@@ -352,16 +352,23 @@ class Storage:
 
     # ------------------------------------------------------------ usage counters (counts only)
 
-    def increment_counter(self, counter: str, period: str, by: int = 1) -> int:
-        """Add ``by`` to ``counter`` for ``period`` (e.g. a date) and return the new count."""
+    def increment_counter(
+        self, counter: str, period: str, by: int = 1, *, updated_at: str | None = None
+    ) -> int:
+        """Add ``by`` to ``counter`` for ``period`` (e.g. a date) and return the new count.
+
+        ``updated_at`` (an ISO timestamp with a time zone; default: now) is what
+        :meth:`prune_counters` compares with, so a caller with its own clock passes the
+        time from that clock and both sides agree."""
         _check_counter_name(counter, period)
+        stamp = utc_now() if updated_at is None else _utc_stamp(updated_at)
         with self._transaction() as conn:
             row = conn.execute(
                 "INSERT INTO usage_counters (counter, period, count, updated_at) "
                 "VALUES (?, ?, ?, ?) ON CONFLICT(counter, period) DO UPDATE SET "
                 "count = count + excluded.count, updated_at = excluded.updated_at "
                 "RETURNING count",
-                (counter, period, by, utc_now()),
+                (counter, period, by, stamp),
             ).fetchone()
         return int(row[0])
 
@@ -569,6 +576,17 @@ class MessageRecord:
     provider_id: str | None
     state: str
     created_at: str
+
+
+def _utc_stamp(value: str) -> str:
+    """``value`` (ISO 8601 with a time zone) as the UTC text the counters table stores."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("updated_at must be an ISO 8601 timestamp") from None
+    if moment.tzinfo is None:
+        raise ValueError("updated_at needs a time zone")
+    return moment.astimezone(UTC).isoformat(timespec="seconds")
 
 
 def _title(text: str) -> str:

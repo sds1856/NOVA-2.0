@@ -29,7 +29,9 @@ KEEP_DAYS = 35  # counters older than this are deleted
 
 
 class CounterStore(Protocol):
-    def increment_counter(self, counter: str, period: str, by: int = 1) -> int: ...
+    def increment_counter(
+        self, counter: str, period: str, by: int = 1, *, updated_at: str | None = None
+    ) -> int: ...
 
     def get_counter(self, counter: str, period: str) -> int: ...
 
@@ -123,12 +125,24 @@ class QuotaTracker:
 
     def record_request(self, provider_id: str) -> None:
         try:
-            self._store.increment_counter(self._counter(provider_id), self.period(provider_id))
+            self._store.increment_counter(
+                self._counter(provider_id),
+                self.period(provider_id),
+                updated_at=self._stamp(self._now()),  # the same clock prune() uses
+            )
         except StorageError as error:
             log.warning("Could not count an AI request for %s: %s", provider_id, error)
 
+    @staticmethod
+    def _stamp(moment: datetime) -> str:
+        return moment.isoformat(timespec="seconds")
+
     def prune(self, keep_days: int = KEEP_DAYS) -> int:
-        cutoff = (self._now() - timedelta(days=keep_days)).isoformat(timespec="seconds")
+        """Delete counts not updated in the last ``keep_days`` days (0: all but the ones
+        updated this second). A negative number is an error, never a cutoff in the future."""
+        if keep_days < 0:
+            raise ValueError("keep_days must be 0 or more")
+        cutoff = self._stamp(self._now() - timedelta(days=keep_days))
         try:
             return self._store.prune_counters(cutoff)
         except StorageError as error:
