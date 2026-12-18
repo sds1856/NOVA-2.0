@@ -1,7 +1,8 @@
 # NOVA 2.0: M8-M16 Architecture
 
 Status: **PLANNING ONLY.** This is a proposal for review, not a description of
-existing code. Wherever it says "exists", it refers to `m7-chat-integration` at `560c380`.
+existing code. Revision 2 applies the owner's review: ADR-0010 (permissions), ADR-0011
+(worker network) and ADR-0012 (licensing). Wherever it says "exists", it refers to `m7-chat-integration` at `560c380`.
 
 ## 1. Principles
 
@@ -15,16 +16,25 @@ existing code. Wherever it says "exists", it refers to `m7-chat-integration` at 
 3. **Proposals, not actions.** AI output never executes anything directly. The Brain
    proposes typed actions; the Permission Broker decides; the Skill Engine executes;
    the Audit Log records.
-4. **Consent is a runtime decision by the user**, made in NOVA's own UI. It is never set
-   by config, environment variables, database edits or model output.
-5. **Untrusted data stays data.** Text from OCR, files, web pages, clipboard, tool
+4. **Denied by default; consent is a runtime decision by the user**, made in NOVA's own
+   UI. It is explicit, scoped, revocable and audited. It is never set by config,
+   environment variables, database edits, command-line options, or AI-generated or
+   other untrusted text ([ADR-0010](../adr/0010-consent-gated-permissions.md)).
+5. **Secrets never reach AI.** Stored keys are permanently out of reach of the Brain,
+   Memory, Skills, Automation, Voice, Vision and every worker. No consent can change this.
+   Keys are used only by `nova.ai.providers.*` for their own HTTP headers (ADR-0002).
+6. **Untrusted data stays data.** Text from OCR, files, web pages, clipboard, tool
    output and model replies is marked untrusted and can never grant or widen permissions.
-6. **Isolation where it is cheap and real.** Native runtimes (LLM, speech, OCR) and
-   skill execution run in child processes inside a Windows Job Object. In-process checks
-   stay what ADR-0005 says they are: misuse guards, not a security boundary.
-7. **Honest labels and honest failure.** Every reply says who wrote it (cloud AI, local
+7. **Isolation where it is cheap and real, with its limits stated.** Native runtimes (LLM,
+   speech, OCR) and skill execution run in child processes inside a Windows Job Object.
+   The Job Object provides **lifetime and resource limits, not network isolation**.
+   Network restrictions for workers are enforced by the separate layers in
+   [ADR-0011](../adr/0011-worker-network-restrictions.md), and their limits are
+   documented. In-process checks stay what ADR-0005 says they are: misuse guards, not a
+   security boundary.
+8. **Honest labels and honest failure.** Every reply says who wrote it (cloud AI, local
    AI or NOVA). Every failure is visible (`HealthReport`, the status panel, `--diagnose`).
-8. **Bounded everything:** queues, retries, timeouts, memory, CPU, disk use and shutdown.
+9. **Bounded everything:** queues, retries, timeouts, memory, CPU, disk use and shutdown.
 
 ## 2. Layers and packages
 
@@ -81,19 +91,31 @@ built on memory, brain and automation services).
 
 ### F1 Permission Broker (`nova.core.consent`, `nova.platform` for the UI prompt bridge)
 
+Defined in [ADR-0010](../adr/0010-consent-gated-permissions.md). Summary:
+
+- **Denied by default:** every sensitive permission is denied until the user grants it.
+  This applies to a fresh install, a reset and a restored backup.
 - **Permissions:**
-  - `microphone`, `screen`, `filesystem:<scope>`, `pc_control:<kind>`, `clipboard`,
-    `network:<host>`, `memory.sensitive` and `secrets`;
-  - kinds of `pc_control`: `apps`, `windows`, `input`, `browser`.
-- **Grant forms:** *once*, *for this session*, *until revoked*, or *time-limited*. A grant is
-  always scoped (a folder, an app, a host, a skill). `secrets` and `input` cannot be granted
-  "until revoked".
+  - `microphone`, `screen`, `filesystem.read`/`filesystem.write` (a folder tree);
+  - `pc_control.apps`, `pc_control.windows`, `pc_control.input`, `clipboard.read`;
+  - `network.host` (a host and a purpose), `memory.sensitive`.
+- **Secrets are not on this list and can never be granted.** The Brain, Memory, Skills,
+  Automation, Voice, Vision and workers have no path to stored keys (architecture tests),
+  and the Context Manager drops any key-shaped text before it reaches a model.
+- **Grant forms:** *once*, *for this session*, *until revoked*, or *until a date*. A grant is
+  always scoped (a folder, an app, a host, a skill). `pc_control.input`, `screen`,
+  `clipboard.read` and any `DESTRUCTIVE` action cannot be granted "until revoked".
+- **Never a source of grants:** config, environment variables, database edits (HMAC),
+  command-line options, module manifests, and AI-generated or other untrusted text.
+- **Revocation** is immediate: streams close, dependent actions are cancelled, and queued
+  workflow steps return to pending approval. Every revocation is audited.
 - **Decision flow:** a requester (skill, workflow step or subsystem) sends a
   `ConsentRequest(permission, scope, reason, risk, requester, preview)`.
-  1. The broker checks stored grants.
-  2. If none applies, the UI shows a prompt; the request is denied after a timeout.
-     A headless run is always denied.
-  3. Every decision is written to the Audit Log.
+  1. The broker checks stored grants (HMAC-valid, in scope, not expired).
+  2. If none applies, NOVA's own UI shows a prompt that needs an explicit approving
+     action. The request is denied on timeout, when headless, when unattended, or when
+     no window can show it.
+  3. Every decision is written to the Audit Log **before** the permission is used.
 - **Storage:** grants are kept in table `consent_grants` (schema v4). They are **signed
   with an HMAC** whose key lives in Credential Manager. This does not stop a determined
   local attacker, but a database copied, edited or injected from elsewhere is detected,
@@ -147,7 +169,20 @@ built on memory, brain and automation services).
 - **Starting workers:** the only place that may start child processes, mirroring the
   `TaskSupervisor` rule for tasks.
   - Each child is placed in a Job Object with KILL_ON_JOB_CLOSE, a memory limit and
-    CPU rate control where supported.
+    CPU rate control where supported. **A Job Object does not restrict network access.**
+- **Network enforcement** ([ADR-0011](../adr/0011-worker-network-restrictions.md)). No
+  worker has external network access.
+  - **L1, design:** workers have no network code paths, IPC uses pipes, and command lines
+    are fixed (URL and download options are banned).
+  - **L2:** a Python audit hook in our Python workers.
+  - **L3:** a connection monitor that kills a worker found with any external socket, and
+    audits it.
+  - **L4, optional:** Windows Firewall outbound block rules per worker. This is the only
+    OS-level prevention; it needs one admin approval.
+  - **L5:** an AppContainer spike.
+  - Without L4 or L5, OS-level prevention is **not** guaranteed. This limit is shown in
+    Settings and in the security guide.
+  - Downloads are done by the main process, never by a worker.
   - Child processes have no console and are hidden from the user.
 - **IPC:**
   - our own Python workers use stdin/stdout pipes with length-prefixed JSON messages;
@@ -175,6 +210,9 @@ class ActionRequest:
 - **Execution (M11):** the Skill Engine re-validates each request, asks F1, executes it
   in the skill host, and records the result in F2.
 - **Workflows (M13):** steps are `ActionRequest` templates.
+- **Authority:** AI output can only *propose*. **Only the Permission Broker authorizes,
+  and only the Skill Engine executes.** An architecture rule ensures that nothing else
+  imports the executor.
 - **Approval:** `SENSITIVE` and `DESTRUCTIVE` actions always need an explicit approval
   for that action, unless the user made a narrowly scoped standing grant for a
   `SENSITIVE` action. `DESTRUCTIVE` actions are **never** covered by a standing grant.
@@ -216,7 +254,10 @@ user text / voice / UI --> Command --> IntentRouter --> (chat | command | task)
 - **Model selection:**
   - per task class (`intent`, `chat`, `plan`, `summarise`, `embed`);
   - limited by `local_only`, resources (F3) and the user's order;
-  - falls back through the existing router chain.
+  - falls back through the existing router chain;
+  - **no default local model is fixed in advance.** Qwen3-1.7B and Qwen3-4B are
+    benchmarked on the target PC first (M8.5). The 4B model is never mandatory, and the
+    1.7B model stays a supported, practical fallback.
   - A cloud model is never chosen automatically when the user is `local_only`, offline,
     or hasn't set up a key.
 - **Intent Router:**
@@ -237,7 +278,8 @@ user text / voice / UI --> Command --> IntentRouter --> (chat | command | task)
 
 - `AudioInput` (sounddevice; the stream is open only while listening) feeds VAD (Silero
   ONNX in-process, about 1 MB) and then the STT worker (child process).
-- `Speaker` (Windows OneCore/SAPI through `nova.platform`, or the Piper executable)
+- `Speaker` (Windows OneCore/SAPI through `nova.platform` by default; Piper only after its
+  licence review, under [ADR-0012](../adr/0012-third-party-licensing.md))
   speaks text chunks as the Brain streams them, and can be interrupted at once.
 - **Modes:**
   - *push-to-talk* (default);
@@ -316,17 +358,19 @@ M14 verifies and hardens the controls designed into F1-F8. Additions:
 
 ## 5. Process and threading model
 
-| Context | Runs |
-|---|---|
-| GUI thread (main) | Qt, widgets, capture (Qt), consent prompts |
-| Kernel thread (asyncio) | kernel, event bus, subsystems' async services, Brain orchestration, scheduler, runner |
-| Thread pool (`run_blocking`) | short blocking calls (SQLite, file metadata) |
-| Child: `llama-server` | LLM inference (loopback HTTP) |
-| Child: `nova-stt` | faster-whisper or whisper.cpp |
-| Child: `nova-ocr` | OCR engine |
-| Child: `piper` (optional) | TTS |
-| Child: `nova-skillhost` | skill execution with Job Object limits |
-| Child: `nova-wake` (optional) | wake-word detection |
+| Context | Runs | External network |
+|---|---|---|
+| GUI thread (main) | Qt, widgets, capture (Qt), consent prompts | none |
+| Kernel thread (asyncio) | kernel, event bus, subsystems' async services, Brain orchestration, scheduler, runner, Model Manager downloads | only for authorized actions (cloud AI the user set up, an approved download, update check on request) |
+| Thread pool (`run_blocking`) | short blocking calls (SQLite, file metadata) | none |
+| Child: `llama-server` | LLM inference | **none**; listens on `127.0.0.1` with a per-session key |
+| Child: `nova-stt` | faster-whisper or whisper.cpp | **none** (pipes) |
+| Child: `nova-ocr` | OCR engine | **none** (pipes) |
+| Child: TTS engine (only after licence review) | TTS | **none** (pipes) |
+| Child: `nova-skillhost` | skill execution with Job Object limits | **none** (pipes) |
+| Child: `nova-wake` (optional) | wake-word detection | **none** (pipes) |
+
+"None" for workers is enforced by ADR-0011 layers L1-L3 always and L4/L5 where enabled.
 
 Bounded shutdown extends M3's. Each child gets a stop request, then the remaining
 deadline, then the Job Object closes (everything in it is killed). `os._exit` stays only

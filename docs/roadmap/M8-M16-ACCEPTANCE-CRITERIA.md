@@ -5,8 +5,12 @@ met with evidence, and the owner approves. Compiling is not completion. A criter
 cannot be tested on the available hardware is reported as NOT VERIFIED or UNSUPPORTED,
 never as passed.
 
-Performance numbers marked *(target)* are proposals. M8.10 measures this PC and the
-owner confirms or adjusts them before they become gates.
+**All performance figures are provisional.** Numbers marked *(target)* are proposals
+only. M8.5 benchmarks the target PC (i7-6700, 24 GB, CPU-only), and the owner confirms
+or adjusts each figure before it becomes a gate.
+
+Revision 2 applies the owner's review: permissions (ADR-0010), worker network (ADR-0011),
+licensing (ADR-0012), Windows 11 testing and approval gates.
 
 ## 0. Common gate for every milestone (G1-G12)
 
@@ -24,6 +28,12 @@ owner confirms or adjusts them before they become gates.
 | G10 | Known limitations listed honestly | milestone report |
 | G11 | Architecture rules for the new boundaries added to `test_architecture.py` (narrowed, never deleted) | test file diff |
 | G12 | No real NOVA data touched; no network traffic without configuration; no secret in logs, the database, config or UI; ruff and pyright (Linux and Windows platform) clean | redaction sweeps, network audit, key scan, CI |
+| G13 | **Windows 11 tested explicitly**: the milestone's verification script and the Windows 11-specific manual items run on a Windows 11 machine or a free evaluation VM. Windows 10 remains supported where technically feasible; a Windows 10 limitation is documented, never silently ignored. | owner's runs on both systems; results kept separate |
+| G14 | **Security controls of the milestone delivered in the milestone** (master roadmap, "Security from M8 onward"); none deferred to M14 without the owner's approval | security tests, report |
+| G15 | **Permissions:** every sensitive capability the milestone adds is denied by default; it is granted only by explicit, scoped, revocable and audited consent in NOVA's UI; tests prove that config, environment, database edits, command-line options and AI/untrusted text cannot grant it (ADR-0010) | tests |
+| G16 | **Licences:** every new dependency, model, voice or binary has its exact licence verified and recorded; nothing GPL or restricted is bundled or downloaded without an approved review (ADR-0012) | licence notes, review |
+| G17 | **Workers:** every new worker process has no external network access (ADR-0011 L1-L3 tested; L4 tested where enabled) | tests, verification script |
+| G18 | **Approval gate:** the milestone report is delivered and the owner approves it; the next milestone does not start automatically | owner's approval |
 
 ## M8 AI Brain
 
@@ -52,17 +62,53 @@ owner confirms or adjusts them before they become gates.
 10. A `llama-server` crash, hang or missing binary leads to a degraded state, a clear
     message and a fallback to the next provider or the offline reply. NOVA never hangs.
 
-**Foundations:** F1 consent records with HMAC check; F2 hash-chained audit log verified
-by `--diagnose`; F3 pressure state; F5 child in a Job Object, killed when NOVA is killed
-(tested with TerminateProcess on NOVA).
+**Foundations:**
+- **F1 (ADR-0010):**
+  - every sensitive permission is denied on a fresh install, after a reset and after a
+    restore;
+  - a grant needs an explicit approving action in NOVA's UI and is scoped;
+  - revocation takes effect at once;
+  - every decision is audited before the permission is used;
+  - grants rows without a valid HMAC are ignored and reported;
+  - **negative tests:** config keys, environment variables, command-line options, edited
+    database rows, model replies and untrusted text claiming approval each fail to grant.
+- **Secrets:**
+  - architecture tests prove that `nova.brain` (and the later subsystem packages and
+    workers) cannot import the secret store or call `reveal_for_request`;
+  - a test proves that the Context Manager drops key-shaped text, so no stored key can
+    reach a model prompt.
+- **F2:** a hash-chained audit log, verified by `--diagnose`.
+- **F3:** the pressure state works.
+- **F5:**
+  - a child runs in a Job Object and is killed when NOVA is killed (tested with
+    TerminateProcess on NOVA);
+  - ADR-0011 layers: the command builder rejects URL and download options; the Python
+    audit hook blocks external connects; a test worker that connects out is killed and
+    audited (L3);
+  - the optional firewall rules (L4) are created, verified with a connection that must
+    fail, and removed;
+  - the AppContainer spike (L5) report is delivered.
 
 **Security:** loopback bind and random key tested (the server refuses requests without
 the key); no prompt or reply text in logs; model output can't create consent; catalogue
 URLs use HTTPS on allow-listed hosts only.
 
-**Performance** *(targets, confirmed after the benchmark)*:
-- first token at most 5 s for a 200-token prompt with the default 4B model;
-- at least 6 tokens/s generation;
+**Benchmark (required before defaults are fixed):** Qwen3-1.7B and Qwen3-4B (Q4) on the
+owner's i7-6700 / 24 GB / CPU-only PC. Reported:
+- peak and steady RAM;
+- CPU use;
+- first-token latency for a short (about 200 tokens) and a long (about 2 000 tokens)
+  prompt;
+- generation speed (tokens/s);
+- load and unload time;
+- UI responsiveness during generation.
+
+The owner chooses the default from this report. **The 4B model is not mandatory.** NOVA
+must be fully usable with only the 1.7B model, and with no local model at all.
+
+**Performance** *(provisional targets, confirmed or changed after the benchmark)*:
+- first token at most 5 s for a 200-token prompt with the chosen default model;
+- at least 6 tokens/s generation with the chosen default model;
 - the UI stays responsive during generation (event loop lag below 100 ms);
 - idle CPU under 2 % with the model unloaded.
 
@@ -70,6 +116,10 @@ URLs use HTTPS on allow-listed hosts only.
 no `llama-server` after NOVA exits.
 
 ## M9 Voice
+
+0. TTS uses Windows SAPI/OneCore voices by default. Piper is not bundled or downloadable
+   unless its licence review has been approved (ADR-0012). Non-commercial wake-word models
+   are opt-in for personal use only and absent from any distributable build.
 
 1. The microphone is opened **only** after the user grants `microphone` and starts
    listening. The indicator is visible (and announced) exactly while the stream is open;
@@ -208,7 +258,7 @@ standing grant.
    upgrades in place, and keeps user data; the uninstaller removes the program and asks
    whether to keep `%LOCALAPPDATA%\NOVA`.
 2. The frozen app passes the full verification script and the manual checklist on a
-   clean Windows 10 VM and on the owner's PC.
+   clean Windows 10 VM, on a Windows 11 machine or VM (gate G13), and on the owner's PC.
 3. The updater checks only when asked, verifies the signature and SHA-256, and rolls
    back on failure.
 4. A database integrity check (`PRAGMA integrity_check`, the audit chain, the FTS index)

@@ -2,12 +2,20 @@
 
 Status: **PLANNING ONLY.** Nothing here is added to `pyproject.toml` yet. Each
 dependency is added only in its milestone, after its ADR, with a licence check.
+Revision 2 applies the owner's review: the licensing policy in
+[ADR-0012](../adr/0012-third-party-licensing.md), provisional performance figures, and
+Windows 10/11 testing.
 
 **Licence verification:** each licence below was checked from memory or from public
 sources on 18 Dec 2026. Licences change: the Piper engine moved from MIT to GPL in 2025,
 and some model sizes in a family carry different licences from the rest. Each milestone
 therefore re-checks the exact LICENSE file of the exact version and model it adopts, and
-records it in `THIRD_PARTY_LICENSES` (planned for M16).
+records it in `THIRD_PARTY_LICENSES` (planned for M16). Licence statements in this table
+are **planning notes, not legal conclusions**. Under ADR-0012:
+- running a GPL program as a separate executable does **not** by itself remove the GPL's
+  obligations;
+- strong-copyleft and restricted licences need a written review and the owner's approval
+  before anything is bundled or offered for download.
 
 **Cost:** everything listed is free of charge. Nothing needs an account, a key, billing or
 a trial, except optional cloud AI services, which already exist (M6), are free-tier only
@@ -20,14 +28,24 @@ and opt-in.
 | CPU | Intel Core i7-6700 (Skylake, 4 cores / 8 threads, 3.4-4.0 GHz, AVX2 + FMA, no AVX-512) | llama.cpp, CTranslate2 and ONNX Runtime all have AVX2 kernels. Use 4 threads for inference (physical cores) so the desktop stays responsive. |
 | RAM | 24 GB (assumed DDR4 dual channel) | Room for a 4B model (about 3 GB), STT (about 0.5-1 GB) and OCR together. LLM speed is limited by memory bandwidth, not by size. |
 | GPU | Intel HD Graphics 530 (Gen9, shared memory) | **Not used for inference in the plan.** llama.cpp's Vulkan backend and OpenVINO can run on Gen9, but with shared memory they rarely beat the CPU. They may be tried later as an experiment, never required. |
-| OS | Windows 10 Pro | No Snap Layouts flyout (Windows 11). Windows OCR and OneCore voices are available. Microsoft ended Windows 10 support on 14 Oct 2025, and the one-year consumer Extended Security Updates programme ended in Oct 2026. So the target OS probably no longer receives security fixes (risk R-R3). NOVA still targets it, and also tests on Windows 11 in CI (`windows-latest`). |
+| OS | Windows 10 Pro | No Snap Layouts flyout (Windows 11). Windows OCR and OneCore voices are available. Microsoft ended Windows 10 support on 14 Oct 2025, and the one-year consumer Extended Security Updates programme ended in Oct 2026. So the target OS probably no longer receives security fixes (risk R-R3). NOVA keeps Windows 10 compatibility where technically feasible. **Windows 11 is tested
+explicitly** (acceptance gate G13): GitHub's `windows-latest` runner is Windows *Server*,
+not Windows 11, so the plan uses a free Windows 11 evaluation virtual machine. Note: the
+i7-6700 (6th generation) is not on Microsoft's supported-CPU list for Windows 11, so this
+PC may not be able to run Windows 11 at all. The security limits of an unsupported
+Windows 10 are documented in the security guide (R-R3). |
 
-### Expected performance (estimates; **M8.10 measures the real numbers on this PC**)
+### Expected performance: **provisional estimates only**
+
+Every figure below is a rough expectation, not a measurement. M8.5 benchmarks Qwen3-1.7B
+and Qwen3-4B on the owner's i7-6700 / 24 GB / CPU-only PC, measuring RAM, CPU,
+first-token latency and generation speed. Defaults are chosen only after the owner sees
+those results.
 
 | Workload | Option | Rough expectation on the i7-6700 | Verdict |
 |---|---|---|---|
-| LLM reply, 1.5-2B model Q4 | Qwen3-1.7B / Qwen2.5-1.5B | about 12-20 tokens/s generation; short prompts start in 1-3 s | **Good** for intent, short answers, JSON |
-| LLM reply, 3.8-4B model Q4 | Qwen3-4B / Phi-4-mini | about 6-10 tokens/s; a 1 000-token context may take 10-30 s before the first token | **Default chat model**; keep the context small |
+| LLM reply, 1.5-2B model Q4 | Qwen3-1.7B / Qwen2.5-1.5B | about 12-20 tokens/s generation; short prompts start in 1-3 s | **Good** for intent, short answers, JSON. **Always kept as a practical fallback.** |
+| LLM reply, 3.8-4B model Q4 | Qwen3-4B / Phi-4-mini | about 6-10 tokens/s; a 1 000-token context may take 10-30 s before the first token | **Candidate** chat model, **not mandatory**. Becomes the default only if the benchmark shows it is responsive enough; otherwise the 1.7B model is the default. |
 | LLM reply, 7-8B Q4 | Qwen2.5-7B / Llama-3.1-8B | about 3-5 tokens/s; long first-token delays | Optional "slow, better quality" mode only |
 | LLM 13B and up | — | about 1-2 tokens/s | **Not supported** (documented limitation) |
 | Speech-to-text, English | faster-whisper `base` int8 | well faster than real time | **Good** |
@@ -57,11 +75,11 @@ and opt-in.
 | **faster-whisper** (+ CTranslate2) | MIT / MIT | STT (M9) | **Preferred.** pip wheels for Windows CPU, int8, good speed; weights MIT. Runs in the STT worker process. |
 | Vosk | Apache-2.0 (models vary; check each) | light streaming STT, Hindi small model | Fallback option |
 | Silero VAD | MIT | voice activity detection | **Adopt** (ONNX, tiny) |
-| openWakeWord | code Apache-2.0; **pre-trained models CC BY-NC-SA 4.0 (non-commercial)** | wake word | **Opt-in only**, subject to decision D3. A custom "Hey NOVA" model can be trained with its free tools. |
+| openWakeWord | code Apache-2.0; **pre-trained models CC BY-NC-SA 4.0 (non-commercial)** | wake word | **Opt-in only, for the owner's personal use.** Never in a distributable build without explicit licence approval (ADR-0012). A custom "Hey NOVA" model trained from data with a clear licence is the alternative. |
 | Porcupine (Picovoice) | needs an AccessKey / account | — | **Rejected** (account and commercial terms) |
-| **Piper TTS** | maintained `piper1-gpl`: **GPL-3.0**; archived `rhasspy/piper`: MIT; espeak-ng (phonemes): GPL-3.0; **each voice has its own licence** | optional natural voice | **Optional executable only** (no linking), so NOVA's own licence is unaffected. Voice licences shown before download. |
+| **Piper TTS** | maintained `piper1-gpl`: **GPL-3.0**; archived `rhasspy/piper`: MIT; espeak-ng (phonemes): GPL-3.0; **each voice has its own licence** | optional natural voice | **Not bundled and not offered for download** until its exact engine, espeak-ng, each voice, and the distribution model are reviewed and approved (ADR-0012). A separate executable does not by itself remove GPL obligations. |
 | Windows OneCore / SAPI voices | part of Windows | default TTS, Hindi voices where installed | **Adopt as default.** Free and offline. |
-| Kokoro-82M | weights Apache-2.0 (G2P may use espeak-ng, GPL) | natural TTS candidate | Evaluate in M9; same separate-process rule |
+| Kokoro-82M | weights Apache-2.0 (G2P may use espeak-ng, GPL) | natural TTS candidate | Evaluate in M9 only after the same licence review (its phonemizer may be GPL) |
 | sounddevice (+ PortAudio) | MIT / MIT-style | microphone and speaker streams | **Adopt** in `nova.platform.audio` only (narrows the M4 ban) |
 | **ONNX Runtime** | MIT | VAD, wake word, OCR (RapidOCR), embeddings | **Adopt** once (M9), shared |
 | **OpenCV** (`opencv-python-headless`) | Apache-2.0 (4.5+); bundled FFmpeg LGPL | image preprocessing and template matching | **Only if needed** in M10 (about 40 MB). Qt and numpy cover most needs. |
@@ -87,11 +105,11 @@ and opt-in.
 
 ### Local language models (weights are separate from the runtime)
 
-| Model | Size | Licence (verify at download) | Role |
+| Model | Size | Licence (must be verified for the exact files before entering the catalogue) | Role |
 |---|---|---|---|
-| Qwen3-1.7B (Q4_K_M GGUF) | about 1.1 GB | Apache-2.0 | intent, JSON, short answers |
-| Qwen3-4B (Q4_K_M) | about 2.5 GB | Apache-2.0 | default chat and planning |
-| Phi-4-mini-instruct (3.8B) | about 2.4 GB | MIT | alternative default |
+| Qwen3-1.7B (Q4_K_M GGUF) | about 1.1 GB | Apache-2.0 (expected; to verify) | benchmarked in M8.5; intent, JSON, short answers; practical fallback |
+| Qwen3-4B (Q4_K_M) | about 2.5 GB | Apache-2.0 (expected; to verify) | benchmarked in M8.5; chat and planning candidate (not mandatory) |
+| Phi-4-mini-instruct (3.8B) | about 2.4 GB | MIT (expected; to verify) | alternative candidate |
 | Qwen2.5-1.5B / 7B Instruct | about 1 / 4.7 GB | Apache-2.0 | alternatives (note: **Qwen2.5-3B is under the non-commercial "qwen-research" licence**; not in the default catalogue) |
 | Llama 3.x | various | Llama Community Licence (free, but not open source; has use restrictions) | Not in the default catalogue; the user may add one with a warning |
 | Gemma 3 | various | Gemma Terms of Use | Same as Llama |
