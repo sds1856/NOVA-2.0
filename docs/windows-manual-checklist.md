@@ -86,6 +86,7 @@ sign-out is not needed):
 |---|---|---|
 | 7.1 | Tray icon on (default): left-click NOVA's tray icon; click again. | Hides, then shows the window. |
 | 7.2 | Right-click the tray icon. | Menu: Hide NOVA (or Show NOVA) and Quit NOVA; Quit stops NOVA cleanly. |
+| 7.2a | Count NOVA's tray icons (move the mouse over the notification area first). | One icon per running NOVA. An icon that vanishes when the mouse passes over it was left by a NOVA process that was killed (for example with Task Manager's End task); Windows keeps such icons until then, and it is not a second NOVA. The verification script's crash test runs with the tray icon off, so it leaves none. |
 | 7.3 | Settings > Tray icon **off**. | The tray icon disappears at once; the Settings line says "No tray icon. Close the window to quit NOVA." |
 | 7.4 | Quit and start NOVA. | Reduce motion and the tray icon are as you left them ("Saved in NOVA"); `config.toml` is unchanged. |
 | 7.5 | Settings > **Reset to config**; restart. | Both back to the config values (or the defaults). |

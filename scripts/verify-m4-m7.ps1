@@ -227,7 +227,7 @@ $ProbeReq = @{
     'key-window' = '10'; 'key-files' = '10'; 'key-in-chat' = '10'
     'default-no-ai' = '9'; 'offline-reply' = '4'; 'streaming' = '4'; 'announce' = '3'
     'stop' = '5'; 'retry' = '5'; 'new-chat' = '5'; 'history' = '5'; 'delete-cancel' = '7'
-    'close-streaming' = '2,6'; 'crash-streaming' = '6'; 'history-persists' = '6'
+    'close-streaming' = '2,6'; 'crash-no-tray' = '2'; 'crash-streaming' = '6'; 'history-persists' = '6'
     'interrupted-close' = '6'; 'interrupted-crash' = '6'; 'retry-restart' = '5,6'
     'delete-all' = '7'; 'deleted-stays' = '7'
     'local-only-note' = '8,11'; 'save-key' = '10,11'; 'check-refused' = '8'; 'local-only-chat' = '8'

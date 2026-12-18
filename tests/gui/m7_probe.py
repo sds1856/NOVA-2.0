@@ -757,6 +757,15 @@ def QTestWait(ms: float) -> None:  # noqa: N802 - mirrors QTest.qWait
 
 def phase_crash(report: Report, s: Session, state: Path) -> None:
     page = s.page
+
+    def no_tray_icon() -> str:
+        # A process ended abruptly never removes its tray icon, so Windows would keep a
+        # dead NOVA icon in the notification area after this phase (see run_phase).
+        expect(not s.backend.preferences().tray_icon, "the tray icon setting is on")
+        expect(s.shell.tray is None, "a tray icon is shown; it would be left behind")
+        return "the tray icon is off for this phase, so the abrupt end leaves none behind"
+
+    report.run("crash-no-tray", "No tray icon is left behind by the abrupt end", no_tray_icon)
     s.add_scripted_service()
     page.new_conversation()
 
@@ -1051,6 +1060,10 @@ def run_phase(phase: str, home: Path, state: Path, canary: str) -> Outcome:
         "PASS" if AUDIT.positive_control() else "FAIL",
         f"connection to {CONTROL_ADDRESS} (documentation-only address) blocked and seen",
     )
+    if phase == "crash":
+        # Ended abruptly, NOVA cannot remove its tray icon: Windows would show a dead
+        # icon until the mouse passes over it. NOVA's own setting turns it off here.
+        os.environ[CRASH_TRAY_SETTING] = "false"
     session: Session | None = None
     try:
         session = Session(home, canary)
@@ -1065,6 +1078,9 @@ def run_phase(phase: str, home: Path, state: Path, canary: str) -> Outcome:
         return Outcome(report, crashed=True)
     common_end(report, session, home, canary)
     return Outcome(report)
+
+
+CRASH_TRAY_SETTING = "NOVA_UI__TRAY_ICON"
 
 
 def end_abruptly(ok: bool) -> None:
