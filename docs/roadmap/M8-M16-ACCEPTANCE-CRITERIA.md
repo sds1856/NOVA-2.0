@@ -77,7 +77,7 @@ licensing (ADR-0012), Windows 11 testing and approval gates.
     workers) cannot import the secret store or call `reveal_for_request`;
   - a test proves that the Context Manager drops key-shaped text, so no stored key can
     reach a model prompt.
-- **F2:** a hash-chained audit log, verified by `--diagnose`.
+- **F2:** a keyed hash-chained audit log (unkeyed and marked so without Credential Manager), verified by `--diagnose`; an audit write failure blocks the sensitive action.
 - **F3:** the pressure state works.
 - **F5:**
   - a child runs in a Job Object and is killed when NOVA is killed (tested with

@@ -1,235 +1,238 @@
-# M8 AI Brain: Detailed Implementation Plan
+# M8 AI Brain: Detailed Implementation Plan (revision 2)
 
-Status: **PLAN FOR APPROVAL. No code has been written; M8 has not started.**
-Prepared 18 Dec 2026 on `m8-m16-planning`, following the approved roadmap (revision 2,
-`0595d25`) and inspecting `m7-chat-integration` at `560c380`. Implementation starts only
-after the owner approves this plan.
+Status: **PLAN FOR APPROVAL. No code has been written; M8 has not started; no M8 branch
+exists.** Revision 2 (18 Dec 2026) applies the owner's review of revision 1 (`257a507`).
+It follows the approved roadmap (revision 2) and the inspection of `m7-chat-integration`
+at `560c380`. Implementation starts only after the owner gives final approval to this
+plan.
 
-References: [master roadmap](M8-M16-MASTER-ROADMAP.md) (M8 section and the security table),
-[architecture](M8-M16-ARCHITECTURE.md) (F1-F8, 4.1),
-[acceptance criteria](M8-M16-ACCEPTANCE-CRITERIA.md) (G1-G18, M8),
+References: [master roadmap](M8-M16-MASTER-ROADMAP.md), [architecture](M8-M16-ARCHITECTURE.md),
+[acceptance criteria](M8-M16-ACCEPTANCE-CRITERIA.md), [ADR index](../adr/INDEX.md),
 [ADR-0010](../adr/0010-consent-gated-permissions.md),
 [ADR-0011](../adr/0011-worker-network-restrictions.md),
 [ADR-0012](../adr/0012-third-party-licensing.md).
 
+## 0. What changed in revision 2
+
+| Owner's correction | Where it is handled |
+|---|---|
+| 1. C1: local provider limited to literal `127.0.0.1`, a valid port, and a check of the real socket | Section 2 (C1), M8.5, the security test catalogue (section 9) |
+| 2. C3: `sign()`/`verify()` that never return the key, domain separation, fail closed, leak tests | Section 2 (C3), M8.2, ADR-0010 section 3a, section 9 |
+| 3. C4: tokenizer first, a conservative fallback, reserved budgets, no silent truncation of safety text, Hindi/Hinglish/code/long tests | Section 2 (C4), M8.6 |
+| 4. C8: `ctypes` only in named modules; `subprocess` only in `nova.platform.processes`; all existing protections kept | Section 2 (C8), section 7 |
+| 5. M8.4: prevention versus detection, the L3 sampling gap, L4 optional with UAC, L5 research only, tests per claimed mode | M8.4, ADR-0011 sections 2, 2a, 3 |
+| 6. M8.5: repeatable benchmark conditions, cold and warm runs, median and range, no default before the owner's review | Section 8 (benchmark protocol) |
+| 7. Security additions | Section 9 (security test catalogue) and section 10 (limits) |
+| 8. ADR numbering conflict | [docs/adr/INDEX.md](../adr/INDEX.md) (single source of truth, with the revision 1 to current mapping); an M8.1 reference check |
+| Owner's decisions 1-7 | Section 12 |
+
 ## 1. Goal and scope
 
 **Goal:** a unified AI Brain over local and cloud models, built on the existing M5-M7
-AI layer, together with the shared security and resource foundations that every later
-milestone uses.
+AI layer, with the shared security and resource foundations that every later milestone
+uses.
 
-| In scope (M8) | Out of scope (later milestones) |
+| In scope (M8) | Out of scope |
 |---|---|
-| F1 Permission Broker (no sensitive capability uses it yet, apart from `network.host` for downloads), F2 Audit Log, F3 Resource Governor, F4 Model Manager, F5 Process Supervisor with ADR-0011 L1-L3 (L4 optional, L5 spike), F6 Action contract, F7 indicator contract (downloads, model running), F8 untrusted text | Microphone, screen, skills, memory and automation (M9-M13) |
-| Local LLM through a supervised `llama-server` child process (loopback only) | Executing any action (M11). M8's planner only **proposes**. |
-| Benchmark of Qwen3-1.7B and Qwen3-4B on the owner's PC before any default is chosen | Choosing a default model without the owner seeing the benchmark |
-| Context Manager (token budgets, key scan), Intent Router, Planner (proposals), BrainService, honest labels | Sending intent classification to a cloud model (intent is local only, or rules only) |
-| Settings cards: Local AI (models), Permissions, Activity log; header indicators | New sidebar pages (the Memory and Skills placeholders stay as they are) |
+| F1 Permission Broker (only `network.host` is used in M8, for downloads), F2 Audit Log, F3 Resource Governor, F4 Model Manager, F5 Process Supervisor with ADR-0011 layers, F6 Action contract (no executors), F7 indicator contract, F8 untrusted text | Microphone, screen, skills, memory, automation (M9-M13) |
+| Local LLM through a supervised `llama-server` on `127.0.0.1` | Executing any action (M11). The planner only proposes. |
+| A benchmark of Qwen3-1.7B and Qwen3-4B; **the owner chooses the default after reviewing it** | Fixing a default model in code before that review |
+| Context Manager, Intent Router (local or rules only), Planner (proposals), BrainService, labels | Sending intent classification to a cloud model |
+| Settings cards: Local AI, Permissions, Activity log; header indicators | New sidebar pages; Ollama discovery (deferred by the owner) |
 
-## 2. What the inspection found (constraints and conflicts in the M7 code)
+## 2. Inspection findings and the decided handling
 
-| # | Finding (file) | Consequence for M8 |
+| # | Finding (file) | Handling |
 |---|---|---|
-| C1 | `Endpoint.__post_init__` accepts **only `https://`** URLs, and the provider's `kind` is hardcoded to `ProviderKind.CLOUD` (`ai/providers/chat_completions.py`, lines 87 and 107) | Generalise the adapter. A `kind` parameter; for `LOCAL`, the base URL must be `http://127.0.0.1:<port>` exactly (a literal loopback address, no host names, no other addresses). Cloud keeps https-only. Tests for both. |
-| C2 | Keys: `RevealableKey.reveal_for_request()`; `REVEAL_APPROVED_PREFIXES = ("nova.ai.providers.",)` (`core/secret_store.py`, line 58) | The local server's per-session key is a **generated, in-memory** value that implements `RevealableKey`. It lives under `nova.ai.providers.local` (an approved prefix) and is never stored. The approved-prefix list is **not widened**. |
-| C3 | ADR-0010 needs an HMAC key in Credential Manager for consent grants, but the secret store reveals values only to AI providers | Add `SecretStore.sign(name, data) -> bytes`: the store computes the HMAC itself and **never returns the key**. `nova.core.consent` calls only `sign`/`verify`. Tests prove the key is never returned. Degraded mode (no Credential Manager, for example on Linux CI): grants are **not persisted**; only "once" and "this session" are offered, in memory, and the UI says why. |
-| C4 | `ChatEngine` uses fixed limits of `MAX_CONTEXT_MESSAGES = 20` and `MAX_CONTEXT_CHARS = 24_000` (`ai/chat.py`, lines 44-45) | Replace them with Context Manager budgets per model, with a conservative estimate of about 3 characters per token and a safety margin; the local server's `/tokenize` is used when it is available. Existing context tests stay and are re-pointed. |
-| C5 | `ReplyPart` holds only `provider_id` (`ai/service.py`, line 32); `writer_name()` resolves names through the cloud presets (`runtime/chat_runtime.py`, line 181) | Add `ai_kind` (`local`/`cloud`) and `model` to `ReplyPart` and to history. Labels: "Local AI · `<model>`", "Cloud AI · `<service>`", "NOVA (not AI)". |
-| C6 | `chat_messages` has no model or kind columns (schema v3 in `core/migrations.py`) | Schema **v4** adds `ai_kind` and `model` (nullable; old rows stay valid) plus the new tables (section 5). |
-| C7 | `test_no_paid_or_local_llm_dependencies` forbids `ollama`, `llama-cpp` and `llama_cpp` in `pyproject.toml` | **No change needed.** `llama-server` is a pinned binary from the catalogue, not a Python package. The rule stays exactly as it is. |
-| C8 | The architecture tests allow `ctypes` only under `ui/platform`; `subprocess` and `socket` are restricted | A new package `nova.platform` (Job Objects, process start, connection listing). **Narrow** rules: `ctypes` allowed in `ui/platform` and `nova/platform` only; `subprocess` only in `nova/platform/processes.py`; no `shell=True` anywhere. |
-| C9 | Kernel modules can't use sensitive permissions (ADR-0005); `BUILTIN_MODULES` is empty | Unchanged. The broker serves subsystem services, not modules. |
-| C10 | Sidebar pages are Chat, Memory (placeholder), Skills (placeholder) and Settings (`ui/viewmodels/layout.py`) | M8 adds **Settings cards** (Local AI, Permissions, Activity log) instead of new pages, so there is no layout or shortcut churn. |
-| C11 | `privacy.local_only` blocks cloud providers in the router | It fits as is: a local model is allowed under `local_only`. Tests are extended. |
-| C12 | The config loader rejects secret-looking keys | Also reject `consent`, `grant` and `permissions` keys in **every** section (ADR-0010), with tests. |
+| **C1** | `Endpoint` accepts only `https://`; `kind` is hardcoded to `CLOUD` (`ai/providers/chat_completions.py`, lines 87 and 107) | A `kind` parameter. Cloud stays https-only. A **local** endpoint is accepted only when **all** of these hold: the scheme is `http`; the host is the literal `127.0.0.1`; the port is a decimal integer 1024-65535; there are no user or password parts; the path is empty; there is no query or fragment; and no percent-encoding or Unicode trickery. **Refused:** host names (including `localhost`), any other IPv4 address (LAN or `127.x` other than `.1`), `0.0.0.0`, all IPv6 (including `[::1]`), and https look-alikes. **At connect time:** the local client uses `trust_env=False` (no proxy settings), and `follow_redirects=False` stays. After the connection is made, the **actual peer address** is read from the connection (`server_addr` of the network stream) and must equal `127.0.0.1:<port>`, or the request is aborted before the body is sent. The **listening socket** on that port must belong to the PID of NOVA's own `llama-server` child (psutil), checked at start and before each request batch, so another local program cannot sit on the port. |
+| C2 | `RevealableKey.reveal_for_request()`; `REVEAL_APPROVED_PREFIXES = ("nova.ai.providers.",)` (`core/secret_store.py`, line 58) | The per-session local key is generated in memory by `nova.ai.providers.local` (an approved prefix), never stored, and **rotated on every server start**. The approved-prefix list is not widened. |
+| **C3** | The consent HMAC key would otherwise need a reveal path | Add `SecretStore.sign(purpose, data)` and `verify(purpose, data, signature)`. HMAC-SHA256 is computed inside the store. **Domain separation:** a fixed purpose registry (`consent.grant.v1`, `consent.epoch.v1`, `audit.chain.v1`), a length-prefixed message, and unknown purposes refused. **Fail closed:** without Credential Manager, `sign` raises and `verify` returns `False`; there are no persistent grants (owner's decision 4). The key is never returned, and tests prove it is absent from return values, `repr()`, logs, database records, exports and UI contracts. The design is in ADR-0010 section 3a. |
+| **C4** | Fixed limits `MAX_CONTEXT_MESSAGES = 20`, `MAX_CONTEXT_CHARS = 24_000` (`ai/chat.py`, lines 44-45) | **The model's tokenizer is primary**: for the local model, `llama-server`'s `/tokenize` endpoint (exact for the loaded model), cached per text. **Fallback** when no tokenizer is available (cloud models, or the server not running): an upper bound of UTF-8 byte length plus per-message overhead. Byte-level BPE tokenizers never produce more tokens than bytes, so this is safe; it is very conservative for Hindi, where Devanagari takes 3 bytes per character. Never a 3-characters-per-token guess. Budgets in section 4, M8.6. |
+| C5 | `ReplyPart` holds only `provider_id`; `writer_name()` uses cloud presets | `ai_kind` and `model` on `ReplyPart` and in history; labels "Local AI · `<model>`", "Cloud AI · `<service>`", "NOVA (not AI)". |
+| C6 | `chat_messages` has no kind or model columns (schema v3) | Schema v4 (section 5). |
+| C7 | The architecture rule forbids `ollama`, `llama-cpp`, `llama_cpp` in `pyproject.toml` | **Unchanged.** `llama-server` is a pinned binary, not a Python package. |
+| **C8** | `ctypes` is allowed only under `ui/platform`; `subprocess` and `socket` are restricted | **Narrow, named allow-lists** (section 7): `ctypes` only in `ui/platform/windows.py` (exists), `platform/jobobject.py` and `platform/elevation.py`; `subprocess` only in `platform/processes.py`; `shell=True`, `os.system`, `os.popen` and `os.startfile` with a model-supplied argument are forbidden everywhere. **Every existing architecture test stays and keeps passing**; the new rules are added beside them. |
+| C9 | Kernel modules can't use sensitive permissions (ADR-0005) | Unchanged. |
+| C10 | Sidebar pages: Chat, Memory, Skills, Settings | Settings cards only (owner's decision 5). |
+| C11 | `privacy.local_only` blocks cloud providers | Local models allowed; tests extended. |
+| C12 | The config loader rejects secret-looking keys | Also reject `consent`, `grant` and `permissions` keys in every section. |
 
-## 3. Base branch
+## 3. Base branch (owner's decision 1)
 
-M8 builds on M7. PR #3 (M4-M7 into `main`) is open, so there are two options:
-
-- **(a, recommended)** The owner merges PR #3 first, and `m8-ai-brain` is created from `main`.
-- **(b)** `m8-ai-brain` is created from `m7-chat-integration` at `560c380`. Its future PR
-  then contains M4-M7 as well, until PR #3 is merged.
-
-The owner decides. I will not merge anything.
+- PR #3 stays separate and is **not merged** without the owner's explicit approval.
+- The M8 base branch is chosen **after PR #3 has been reviewed on its own**. No
+  `m8-ai-brain` branch is created before then.
 
 ## 4. Sub-steps
 
-Each sub-step is one or a few small commits, with Linux checks before each commit and
-Windows CI after each push. Each one ends with a short report; the owner may stop or
-descope after any of them. Sizes: S (about 1-3 days), M (about 3-6 days).
+Each sub-step is one or a few small commits. Each commit is preceded by the Linux checks
+(ruff, pyright for Linux and Windows, the full suite) and followed by Windows CI. Each
+sub-step ends with a short report, and the owner may stop or descope after any of them.
+Sizes: S (about 1-3 days), M (about 3-6 days).
 
-### M8.1 ADRs (S)
-- The owner accepts or amends ADR-0010, ADR-0011 and ADR-0012 (status: Proposed, then
-  Accepted).
-- New ADR-0013 (AI Brain: BrainService, labels, intent and planner contracts, model
-  selection) and ADR-0014 (Model Manager: catalogue format, download flow, pinned
-  binaries).
-- Update `docs/roadmap.md` to the new numbering.
-- **Files:** `docs/adr/0010`-`0014`, `docs/roadmap.md`.
+### M8.1 ADRs and reference check (S)
+- The owner gives final acceptance to ADR-0010, ADR-0011 and ADR-0012 (or amends them).
+- ADR-0013 (AI Brain) and ADR-0014 (Model Manager) are written under the numbers
+  reserved in [INDEX.md](../adr/INDEX.md).
+- A docs test (`tests/unit/test_docs_adr_refs.py`) fails if any document cites
+  `ADR-00NN` with a number that is not in the index. Accepted ADRs are never renumbered.
+- `docs/roadmap.md` is updated to the M8-M16 numbering.
 
-### M8.2 Audit Log, Permission Broker, Action contract (M)
-- **Files:**
-  - `core/audit.py`: an append-only writer with a hash chain, `verify()`, retention and
-    export;
-  - `core/consent.py`: `ConsentRequest`, `Grant`, `PermissionBroker` (denied by default,
-    scopes, durations, revocation, HMAC via C3, a prompt bridge interface with no Qt);
-  - `core/actions.py`: `ActionRequest`, `RiskLevel`, `Origin`, `ActionResult`, schema
-    validation, and an action **registry with no executors**;
-  - `core/untrusted.py`: the F8 wrapper;
-  - `core/secret_store.py`: `sign`/`verify` that keep the key inside the store;
-  - `core/migrations.py`: schema v4 (section 5);
-  - `core/config.py`: `[audit]` settings and the rejected keys (C12).
-- **Tests:**
-  - denied by default;
-  - every non-UI source fails to grant: config, environment, command line, a database row
-    with a bad or missing HMAC, and text claiming approval;
-  - revocation takes effect at once;
-  - every decision is audited before use;
-  - the hash chain detects edits and deletes;
-  - the degraded mode offers no persistence;
-  - migration v3 to v4 on a realistic copy, with backup and rollback.
-- **Architecture rules:**
-  - only `core/consent.py` calls `secret_store.sign`/`verify`;
-  - `nova.brain` may not import the secret store.
+### M8.2 Audit Log, Permission Broker, Action contract, signing (M)
+- **Signing:** `core/secret_store.py` gains `sign`/`verify` (C3).
+- **Audit:** `core/audit.py`, an append-only, **keyed** hash chain (`audit.chain.v1`).
+  - Each row's MAC covers the previous MAC and the row's fields.
+  - The newest chain head (row id and MAC) is anchored in Credential Manager after each
+    sensitive event.
+  - Degraded mode (no Credential Manager): an unkeyed SHA-256 chain, clearly marked as
+    *unkeyed* in Settings and in `--diagnose`.
+  - `verify()`, retention and export are included.
+- **Consent:** `core/consent.py`.
+  - Denied by default; scopes; durations.
+  - Signed rows with a **grant epoch** (ADR-0010 section 3a); the epoch is incremented on
+    revoke, revoke-all, reset and restore, and the remaining grants are re-signed.
+  - **Audit-first:** if the audit record can't be written, the permission is not used.
+  - A failed chain verification suspends stored grants.
+  - A prompt-bridge interface with no Qt.
+- **Actions:** `core/actions.py` (`ActionRequest`, `RiskLevel`, `Origin`, `ActionResult`,
+  schemas, a registry of **declarations only**).
+- **Untrusted text:** `core/untrusted.py` (F8).
+- **Schema and config:** schema v4 in `core/migrations.py`; `[audit]` settings and the
+  rejected keys in `core/config.py` (C12).
+- **Tests:** section 9, items S1-S12.
 
 ### M8.3 Resource Governor (S)
-- **Files:** `platform/resources.py` (psutil sampling only while workers are active,
-  inference slots, pressure state), `[resources]` config, a status panel row.
-- **New dependency:** `psutil` (BSD-3-Clause; Windows wheels). This is the only new
-  Python dependency in M8.
-- **Tests:** slot queueing and refusal, pressure thresholds with a fake sampler, no
-  sampling when idle (keeps the 2 % idle-CPU gate).
+- `platform/resources.py`: psutil sampling **only while a worker is active**, inference
+  slots, pressure state, `[resources]` config and a status panel row.
+- **The only new Python dependency in M8:** `psutil` (BSD-3-Clause). Its licence is
+  recorded under ADR-0012.
+- **Tests:** slot queueing and refusal, thresholds with a fake sampler, and no sampling
+  when idle (the 2 % idle-CPU gate).
 
 ### M8.4 Process Supervisor, network layers, Model Manager (M)
-- **Process Supervisor:** `platform/processes.py`. It is the only `subprocess` user:
-  - Job Object with KILL_ON_JOB_CLOSE, a memory limit and CPU rate where supported;
-  - hidden window, below-normal priority, a fixed argument builder;
-  - a SHA-256 check of the binary before every start;
-  - heartbeats, a restart budget and bounded shutdown.
-- **Network enforcement (ADR-0011):** `platform/netguard.py`.
-  - L1: the argument builder refuses URL and download options (`-hf`, `--model-url`,
-    `--hf-*`).
-  - L2: an audit-hook helper for NOVA's Python workers.
-  - L3: a connection monitor (psutil `net_connections` per child every 2 s). Any
-    non-loopback TCP connection or non-loopback UDP endpoint kills the worker, writes an
-    audit record and marks the subsystem as failed.
-  - L4: optional "Harden network" firewall rules (`New-NetFirewallRule`, run through an
-    elevated helper started only after the user agrees to one UAC prompt). The rules are
-    listed before they are applied, verified, and removable.
-  - L5: an AppContainer spike that **writes a report and ships no code**.
-- **Model Manager:** `platform/models.py`, with the catalogue in `platform/catalogue.toml`.
-  - Every entry carries the exact file, revision, SHA-256, size, RAM needed, and the
-    licence with its URL, verification date and restrictions (ADR-0012).
-  - Discovery in `%LOCALAPPDATA%\NOVA\models\` (the optional Ollama discovery is
-    **deferred**: it is not needed for the benchmark, and its updater is outside NOVA's
-    control).
-  - Downloads only after a `network.host` grant from the user, which shows the host,
-    size, licence and free disk space. Streamed with resume, verified by hash, moved
-    atomically, audited; never during unattended runs.
-- **Tests:**
-  - **Process lifetime:** a fake child (a small Python script) is killed when NOVA is
-    killed (TerminateProcess).
-  - **L3:** a test worker that connects out to `192.0.2.1` (a documentation-only address,
-    as in M7) is killed and audited.
-  - **L1:** the argument builder rejects the banned options.
-  - **Downloads:** an in-process HTTP transport tests resume, hash mismatch and refusal
-    without a grant, with no real network.
-  - **L4:** tested in Windows CI, where the runner has admin rights, and on the owner's
-    PC only if they choose to.
+- **Process Supervisor:** `platform/processes.py` (the only `subprocess` user) and
+  `platform/jobobject.py` (`ctypes`).
+  - Job Object with KILL_ON_JOB_CLOSE, a memory limit and CPU rate where supported.
+  - Hidden window, below-normal priority, a fixed argument builder.
+  - The binary's SHA-256 is checked before every start.
+  - Heartbeats, a restart budget and bounded shutdown.
+- **Network (ADR-0011)**, implemented and described exactly as that ADR says:
+  - **Prevention:**
+    - L1 design (honest code only);
+    - L2 Python audit hook (NOVA's Python workers only; not `llama-server`);
+    - L4 firewall rules (`platform/elevation.py` starts the elevated helper only after
+      explicit consent in NOVA **and** one UAC prompt; optional).
+  - **Detection:** L3 connection monitor (every 2 s; kill, audit, fail). Its **sampling
+    gap** and the **DNS Client gap** are stated in Settings.
+  - **Research:** L5 AppContainer spike. It produces a written report only, with **no
+    shipped code and no claims**.
+  - **Modes:** "Standard" (L1-L3: "detection, not a guarantee") and "Hardened" (L1-L4:
+    "Windows Firewall blocks these programs"). L1-L3 are **never** described as
+    guaranteed zero network.
+- **Model Manager:** `platform/models.py` and `platform/catalogue.toml` (licence,
+  revision, SHA-256, size and allowed download hosts for each exact file, per ADR-0012).
+  - **Downloads:**
+    - each needs its own `network.host` grant and approval dialog (owner's decision 6);
+    - https only; redirects only to hosts listed for that entry;
+    - size checked against the catalogue;
+    - streamed into a temporary file opened exclusively in the destination folder;
+    - SHA-256 verified, then an atomic replace;
+    - never during unattended runs.
+  - **Path safety:**
+    - catalogue file names must match `[A-Za-z0-9._-]+` (no separators, no `..`, no
+      drive letters, no ADS `:`);
+    - the destination is resolved and must stay under the models folder;
+    - the models folder and each of its parents up to the NOVA folder must not be a
+      symlink, junction or other reparse point (`FILE_ATTRIBUTE_REPARSE_POINT` checked
+      with `lstat`); if any is, the download is refused and audited;
+    - an existing file is never followed or overwritten through a link.
+- **Tests:** section 9, items S13-S20, and the claimed-mode network tests N1-N6.
 
-### M8.5 Local provider and the benchmark (M)
-- **Files:**
-  - `ai/providers/chat_completions.py`: `kind`, and loopback validation for `LOCAL` (C1);
-  - `ai/providers/local.py`: a `LocalServer` lifecycle (start on demand through F5,
-    `--host 127.0.0.1 --port <random>`, `--api-key <random per session>`,
-    `--threads 4`, `--ctx-size` from the budget, unload when idle) and an ephemeral key
-    (C2);
-  - registration in the router as `ProviderKind.LOCAL`.
-- **llama.cpp binary:** one pinned release of the official Windows CPU x64 build (MIT),
-  with its SHA-256 recorded in the catalogue.
-- **Benchmark:** `nova --benchmark-local` together with `scripts/bench-m8.ps1`.
-  - Runs with an **isolated** home under `C:\nova-verify\bench-m8`, never the real NOVA
-    folder. The models and the binary are downloaded there, only after the owner approves
-    each download in the dialog.
-  - For each of Qwen3-1.7B and Qwen3-4B (Q4_K_M), three runs each, it measures:
-    - load time and RAM (peak and steady), with CPU % during generation;
-    - first-token latency for about 200-token and about 2 000-token prompts;
-    - generation tokens/s, and UI event-loop lag during generation;
-    - unload time and RAM released.
-  - It also runs a small English and Hindi/Hinglish answer-quality sample for the owner
-    to judge (no automatic score).
-  - Output: `bench-m8-report.md` and JSON. The owner picks the default and confirms or
-    changes the provisional targets.
-- **CI:** a scripted fake local server (in-process transport) only. CI never downloads a
-  model.
-- **Tests:**
-  - the loopback-only URL rule (rejects `0.0.0.0`, `localhost`, other IPs and https
-    look-alikes);
-  - the server is started with a key, and requests without it are refused (fake server);
-  - a crash or hang gives a degraded state and a fallback to the next provider or the
-    offline reply;
-  - `local_only` keeps local and blocks cloud.
+### M8.5 Local provider (M)
+- **Adapter:** `ai/providers/chat_completions.py` gets `kind` and the strict local URL
+  validation (C1).
+- **Server:** `ai/providers/local.py`, the `LocalServer` lifecycle.
+  - Started on demand through F5 with `--host 127.0.0.1 --port <random>`,
+    `--api-key <random, per start>`, `--threads 4` and `--ctx-size` from the budget.
+  - The PID check on the listening socket, a peer-address check on every connection,
+    and unload when idle.
+- **Binary:** one pinned official llama.cpp Windows CPU x64 release (MIT), with its
+  SHA-256 and licence in the catalogue.
+- **Benchmark:** the `nova --benchmark-local` command and `scripts/bench-m8.ps1`
+  (protocol in section 8). The benchmark runs in an isolated folder,
+  `C:\nova-verify\bench-m8`, never in the real NOVA data.
+- **Tests:** section 9, items S21-S26. CI uses only a scripted fake local server and never
+  downloads a model.
 
 ### M8.6 Context Manager (M)
-- **Files:** `brain/context.py` (token budget per model capability, newest-first
-  selection, summary notes for dropped turns, source labels, F8 untrusted blocks,
-  key-shaped text dropped with the M7 detector), and `ai/chat.py` delegating to it (C4).
-- **Tests:** existing context behaviour kept, budgets for small and large models, key
-  text never in the prompt (property test), untrusted text never in system messages.
+- **File:** `brain/context.py`; `ai/chat.py` delegates to it.
+- **Budget per request:**
+  ```
+  context window
+    - reserved: system and safety instructions   (pinned; measured exactly)
+    - reserved: response generation               (max_tokens for the task class)
+    - reserved: action schemas                    (planner and intent calls only)
+    - safety margin                               (5 % of the window)
+    = available for: the current user message, then history (newest first),
+                     then optional context (summaries, later memory and screen)
+  ```
+- **Tokenizer:** the model's own where available (C4); the byte-based upper bound as a
+  fallback. Counts are made for the exact strings sent, including role and template
+  overhead.
+- **Never truncated silently:**
+  - System and safety instructions are never cut. If they don't fit together with the
+    reserves, the request is **refused** with a visible message. It is never sent with
+    partial instructions.
+  - The current user message is never cut. If it is too long, the request is refused with
+    the existing "message too long" behaviour.
+  - Dropped history turns are replaced by a visible note ("12 earlier messages were left
+    out"), which is shown to the user and included in the prompt.
+- **Key text:** key-shaped text in any context piece is dropped, with a note (M7 detector).
+- **Untrusted text:** F8 text goes only into delimited user-role blocks, never into the
+  system message.
+- **Tests:** a Hindi (Devanagari) conversation, a Hinglish (romanized) conversation, code
+  blocks with long identifiers, a long context near and over the budget, both tokenizer
+  paths (the fake server's `/tokenize` and the fallback), safety text that doesn't fit
+  (refused, not cut), and a property test that no key-shaped string survives.
 
 ### M8.7 Intent Router (S-M)
-- **Files:** `brain/intent.py`.
-  - Order: commands (existing), then deterministic rules, then the **local** small model
-    with a JSON schema through llama-server's `response_format` / `json_schema`, then a
-    fallback to chat.
-  - Returns `{intent, slots, confidence, source}`. With no local model, rules only (never
-    the cloud).
-- **Fixtures:** at least 100 English and 30 Hindi/Hinglish utterances (written for
-  NOVA; no third-party dataset).
-- **Gate:** at least 90 % correct on the deterministic intents *(provisional target)*.
-  Model-based intents are measured and reported only.
+- **File:** `brain/intent.py`.
+- **Order:** commands, then rules, then the **local** small model with a JSON schema,
+  then a fallback to chat. With no local model, rules only (never the cloud).
+- **Fixtures:** at least 100 English and 30 Hindi/Hinglish utterances, written for NOVA.
+- **Gate:** at least 90 % correct on deterministic intents *(provisional)*. Model-based
+  intents are measured and reported only.
+- **Malformed output** (section 9, S27) gives a fallback to chat and never an action or a
+  permission.
 
 ### M8.8 Planner: proposals only (S-M)
-- **Files:** `brain/planner.py`.
-  - Task text goes to the local model with the action schemas, producing a list of
-    `ActionRequest` (at most 8 steps).
-  - Validation is strict: an invalid result is rejected and reported, never "repaired".
-- **Actions:** the registry holds **declarations only**. M8 registers no executor, so
-  nothing can run.
-- **User-facing:** `/plan <task>` shows the proposed steps labelled **"Plan (not
-  executed): actions arrive in a later milestone"**.
-- **Tests:**
-  - invalid JSON, an unknown action, bad arguments or too many steps are each rejected;
-  - untrusted origin forces `requires_approval`;
-  - an architecture rule ensures that nothing in M8 imports an executor (none exists).
+- **File:** `brain/planner.py`. It produces at most 8 `ActionRequest`s, validated strictly;
+  invalid output is rejected and reported, never "repaired".
+- **Nothing can run:** the registry holds declarations only, and **no executor exists in
+  M8**. An architecture rule checks this.
+- **User-facing:** `/plan <task>` shows "Plan (not executed): actions arrive in a later
+  milestone".
+- **Tests:** section 9, items S27-S29.
 
 ### M8.9 BrainService, labels and UI (M)
-- **Brain:** `brain/service.py` (`BrainService` wraps `AIService`; model choice per task
-  class within `local_only`, F3 and the user's order; never picks the cloud
-  automatically). Also `ReplyPart.ai_kind`/`model` (C5) and history columns (C6).
-- **UI contracts and view models (Qt-free):** local models, the download dialog,
-  permissions list and revocation, the activity log, and indicators (F7: "model
-  running", "downloading").
-- **Widgets:**
-  - `local_ai_card.py`: models, RAM needed, measured speed, download/load/unload;
-  - `permissions_card.py`: grants, revoke, revoke all;
-  - `activity_card.py`: recent audit entries, verify chain, export;
-  - `consent_dialog.py`: an explicit approve button, no default, keyboard and Narrator
-    friendly;
-  - `indicators.py`: header indicators.
-- **Tests:** view models, widgets (offscreen), UIA tree names on Windows CI, labels in
-  history after a restart.
+- **Brain:** `brain/service.py` (wraps `AIService`; never chooses a cloud model
+  automatically; no default model hardcoded: until the owner chooses one, local AI is
+  "not set up").
+- **Labels and history:** `ReplyPart.ai_kind`/`model` and the history columns.
+- **UI:** the Settings cards (Local AI, Permissions, Activity log); a consent dialog with
+  an explicit approve button and no default; header indicators.
+  - The Permissions card shows the mode (Standard or Hardened) and the stated limits.
+- **Tests:** view models, offscreen widgets, UIA names on Windows CI, labels after a
+  restart.
 
 ### M8.10 Verification, Windows 11, docs and report (S-M)
-- `scripts/verify-m8.ps1`, modelled on `verify-m4-m7.ps1`: isolated home, a fake local
-  server, every M8 check. It never downloads by default; `-WithModels` uses the benchmark
-  folder only.
-- `docs/windows-manual-checklist.md` gains an M8 section. A security note in the README
-  documents the ADR-0011 limits and the Windows 10 support status.
-- **G13:** the owner runs the script on Windows 11 (an evaluation VM, if it can be
-  installed; otherwise NOT VERIFIED and risk R-R5).
-- **The M8 report goes to the owner. M9 does not start automatically.**
+- `scripts/verify-m8.ps1`: isolated home, a fake local server, every M8 check including
+  the claimed-mode network tests. No downloads by default.
+- An M8 section in the manual checklist. The README security notes cover ADR-0010 section
+  6, the ADR-0011 limits and Windows 10's support status.
+- **Windows 11 (owner's decision 7):** run on an evaluation VM if one is available;
+  otherwise report **NOT VERIFIED**.
+- The M8 report goes to the owner. **M9 does not start automatically.**
 
 ## 5. Schema v4 (draft)
 
@@ -238,13 +241,16 @@ CREATE TABLE audit_log (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, correlation_id TEXT NOT NULL,
   actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,
   decision TEXT NOT NULL, outcome TEXT NOT NULL,
-  prev_hash TEXT NOT NULL, row_hash TEXT NOT NULL
+  chain TEXT NOT NULL CHECK (chain IN ('keyed','unkeyed')),
+  prev_mac TEXT NOT NULL, row_mac TEXT NOT NULL
 ) STRICT;
-CREATE TABLE consent_grants (
+CREATE TABLE consent_grants (                -- only 'until_revoked' / 'until_date' grants
   id INTEGER PRIMARY KEY, permission TEXT NOT NULL, scope TEXT NOT NULL,
-  requester TEXT NOT NULL, duration TEXT NOT NULL CHECK (duration IN ('until_revoked','until_date')),
-  expires_at TEXT, granted_at TEXT NOT NULL, revoked_at TEXT, hmac TEXT NOT NULL
-) STRICT;                       -- "once"/"session" grants are never stored
+  requester TEXT NOT NULL,
+  duration TEXT NOT NULL CHECK (duration IN ('until_revoked','until_date')),
+  expires_at TEXT, granted_at TEXT NOT NULL, epoch INTEGER NOT NULL,
+  signature TEXT NOT NULL                    -- sign('consent.grant.v1', fields + epoch)
+) STRICT;
 CREATE TABLE models (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, file TEXT NOT NULL, sha256 TEXT NOT NULL,
   installed_at TEXT, benchmark TEXT          -- JSON: measured numbers only
@@ -253,76 +259,167 @@ ALTER TABLE chat_messages ADD COLUMN ai_kind TEXT CHECK (ai_kind IN ('local','cl
 ALTER TABLE chat_messages ADD COLUMN model TEXT;
 ```
 
-The migration backs up first (existing behaviour). Tests cover a realistic v3 copy,
-rollback on failure, and the existing refusal of databases from a newer version.
+Revoked grants are deleted, not flagged, and the revocation is recorded in the audit log.
+The migration backs up first; tests cover a realistic v3 copy, rollback, and the refusal
+of databases from a newer version.
 
 ## 6. New configuration (draft)
 
 ```toml
-[brain]       # intent_model = "", chat_model = "", plan_max_steps = 8
+[brain]       # plan_max_steps = 8   (no default model key: chosen in the UI after the benchmark)
 [models]      # folder = "" (default %LOCALAPPDATA%\NOVA\models), idle_unload_s = 300
 [resources]   # llm_threads = 4, min_free_ram_mb = 2048, pressure_cpu_percent = 85
 [audit]       # keep_days = 180
 ```
 
-There are no permission, consent or grant keys anywhere (they are rejected). Model
-choices made in the UI are saved as settings, as M7 does for providers.
+There are no `consent`, `grant` or `permissions` keys anywhere (they are rejected).
 
-## 7. Files expected to change
+## 7. Architecture rules and files
 
-| New (all under `src/nova/` unless noted) | Changed |
+**New rules**, added beside the existing ones. Every existing rule is unchanged and must
+keep passing.
+
+| Rule | Allowed only in |
 |---|---|
-| `core/audit.py`, `core/consent.py`, `core/actions.py`, `core/untrusted.py` | `core/secret_store.py` (sign/verify), `core/migrations.py` (v4), `core/storage.py` (audit, grants, models, history columns), `core/config.py` (sections, rejected keys) |
-| `platform/__init__.py`, `platform/resources.py`, `platform/processes.py`, `platform/jobobject.py`, `platform/netguard.py`, `platform/models.py`, `platform/catalogue.toml` | `ai/providers/chat_completions.py` (kind, loopback), `ai/service.py` (`ReplyPart`), `ai/chat.py` (context delegation, labels) |
-| `ai/providers/local.py` | `runtime/chat_runtime.py` (writer labels, local models), `runtime/ui_backend.py` (new cards) |
+| `import ctypes` | `ui/platform/windows.py` (exists), `platform/jobobject.py`, `platform/elevation.py` |
+| `import subprocess` | `platform/processes.py` |
+| `shell=True`, `os.system`, `os.popen`, `os.startfile` with a non-literal argument | nowhere |
+| `secret_store.sign` / `verify` calls | `core/consent.py`, `core/audit.py` |
+| imports of `nova.core.secret_store` or `keyring` | unchanged (store and bootstrap only); `nova.brain` and `nova.platform` explicitly listed as forbidden |
+| starting a process | `platform/processes.py` only |
+| an action executor | none in M8 |
+
+**Files expected to change:**
+
+| New (under `src/nova/` unless noted) | Changed |
+|---|---|
+| `core/audit.py`, `core/consent.py`, `core/actions.py`, `core/untrusted.py` | `core/secret_store.py`, `core/migrations.py`, `core/storage.py`, `core/config.py` |
+| `platform/__init__.py`, `platform/resources.py`, `platform/processes.py`, `platform/jobobject.py`, `platform/elevation.py`, `platform/netguard.py`, `platform/models.py`, `platform/catalogue.toml` | `ai/providers/chat_completions.py`, `ai/service.py`, `ai/chat.py` |
+| `ai/providers/local.py` | `runtime/chat_runtime.py`, `runtime/ui_backend.py` |
 | `brain/__init__.py`, `brain/context.py`, `brain/intent.py`, `brain/planner.py`, `brain/service.py` | `ui/contracts.py`, `ui/viewmodels/settings.py`, `ui/widgets/settings_page.py`, `ui/widgets/header.py` |
-| `ui/viewmodels/local_ai.py`, `ui/viewmodels/permissions.py`, `ui/widgets/local_ai_card.py`, `ui/widgets/permissions_card.py`, `ui/widgets/activity_card.py`, `ui/widgets/consent_dialog.py`, `ui/widgets/indicators.py` | `app.py` (wiring, `--benchmark-local`, diagnostics rows), `pyproject.toml` (`psutil` only), `uv.lock` |
-| `tests/unit/test_audit.py`, `test_consent.py`, `test_actions.py`, `test_untrusted.py`, `test_resources.py`, `test_processes.py`, `test_netguard.py`, `test_models.py`, `test_local_provider.py`, `test_brain_context.py`, `test_brain_intent.py`, `test_brain_planner.py`, `test_brain_service.py`; `tests/integration/test_workers.py`; GUI tests for the new cards; `tests/fixtures/intent/*.jsonl` | `tests/unit/test_architecture.py` (narrowed rules; nothing deleted), existing context, label and migration tests (re-pointed, not weakened) |
-| `scripts/verify-m8.ps1`, `scripts/bench-m8.ps1`, `.github/workflows/verify-m8.yml`, `docs/adr/0013-ai-brain.md`, `docs/adr/0014-model-management.md` | `.github/workflows/ci.yml` (new test groups), `docs/roadmap.md`, `docs/windows-manual-checklist.md`, `README.md` |
+| `ui/viewmodels/local_ai.py`, `ui/viewmodels/permissions.py`, `ui/widgets/local_ai_card.py`, `ui/widgets/permissions_card.py`, `ui/widgets/activity_card.py`, `ui/widgets/consent_dialog.py`, `ui/widgets/indicators.py` | `app.py`, `pyproject.toml` (`psutil` only), `uv.lock` |
+| Tests: `tests/unit/test_audit.py`, `test_consent.py`, `test_signing.py`, `test_actions.py`, `test_untrusted.py`, `test_resources.py`, `test_processes.py`, `test_netguard.py`, `test_models_download.py`, `test_local_provider.py`, `test_local_url.py`, `test_brain_context.py`, `test_brain_intent.py`, `test_brain_planner.py`, `test_brain_service.py`, `test_docs_adr_refs.py`; `tests/integration/test_workers_network.py`; GUI tests for the new cards; `tests/fixtures/intent/*.jsonl`, `tests/fixtures/context/*` | `tests/unit/test_architecture.py` (rules added; none removed or weakened); the existing context, label and migration tests (re-pointed, not weakened) |
+| `scripts/verify-m8.ps1`, `scripts/bench-m8.ps1`, `.github/workflows/verify-m8.yml`, `docs/adr/0013-ai-brain.md`, `docs/adr/0014-model-management.md` | `.github/workflows/ci.yml`, `docs/roadmap.md`, `docs/windows-manual-checklist.md`, `README.md`, `docs/adr/INDEX.md` |
 
-## 8. Security work in M8 (what is built, not postponed)
+## 8. Benchmark protocol (M8.5)
 
-| Control | Where | Proof |
-|---|---|---|
-| Sensitive permissions denied by default; explicit, scoped, revocable, audited consent | M8.2, M8.9 | negative tests for each non-UI source; UI tests |
-| Secrets unreachable from the Brain; no key in any prompt | M8.2, M8.6 | architecture rules; property test on context |
-| HMAC key never leaves the secret store | M8.2 | `sign`/`verify` tests; repr and log sweeps |
-| AI only proposes; no executor exists | M8.8 | architecture rule; planner tests |
-| Workers: no network (L1-L3), optional L4, L5 report | M8.4 | kill-on-connect test; firewall rule test (Windows CI) |
-| Loopback-only local server with a per-session key | M8.5 | URL validation tests; keyless request refused |
-| Hash-pinned binaries and models; licence-verified catalogue | M8.4 | hash mismatch refused; catalogue schema test requires licence fields |
-| Untrusted text never in system prompts and never a source of permissions | M8.6, M8.8 | tests |
-| Downloads only with a grant, never unattended | M8.4 | tests |
+**Purpose:** facts for the owner's choice of default. **No default model is set until
+the owner has reviewed the report.** The 4B model is never mandatory, and NOVA works with
+the 1.7B model or with no local model.
 
-## 9. Hardware risks for this PC, and how M8 handles them
+**Fixed and recorded conditions** (written into the report):
 
-| Risk | Handling |
+| Condition | Value |
 |---|---|
-| The 4B model is too slow (R-H1) | Benchmark first; the 1.7B model is a supported default; NOVA stays fully usable with no local model |
-| Long prompts make the first token slow | Tight context budgets; summaries; the benchmark measures 200 and 2 000 tokens |
-| RAM (24 GB) is shared with the desktop | One model loaded at a time; idle unload; a RAM check before load (F3) |
-| A busy CPU makes the desktop feel slow | `--threads 4` (physical cores); below-normal priority; Job Object CPU rate (best effort) |
-| No usable GPU | CPU builds only; no GPU code paths in M8 |
-| Windows 11 cannot be tested on this PC (R-R5) | Evaluation VM if possible, otherwise NOT VERIFIED; Windows Server CI still runs on every push |
+| Hardware and OS | CPU model, core and thread count, RAM size, Windows edition and build (read locally; the shareable copy is redacted) |
+| llama.cpp | release tag and SHA-256 of `llama-server.exe` |
+| Models | Qwen3-1.7B and Qwen3-4B, Q4_K_M GGUF: repository, **revision**, file name, SHA-256 and licence |
+| Prompts | committed files `tests/fixtures/bench/short_en.txt` (about 200 tokens), `long_en.txt` (about 2 000 tokens), `short_hi.txt` (Hindi), `short_hinglish.txt`; token counts measured with the model's tokenizer and reported |
+| Generation | `temperature 0`, fixed seed, `max_tokens 256`, `ctx-size 4096` (also 8192 for the long prompt), default batch size (recorded) |
+| Threads | `--threads 4` (main); one comparison run with 8 |
+| Power | Windows power plan recorded (`powercfg /getactivescheme`, read-only); the owner is asked to use "High performance" or to state the plan used; mains power |
+| Background load | the owner closes other programs; the script records system CPU % for 60 s before starting and the five busiest processes (names only); runs are refused if idle CPU is above 10 % |
+| Thermal | 10 s of idle between runs |
 
-## 10. Estimate
+**Runs:**
+- **Cold:** the first model load in a fresh NOVA process (3 repetitions, NOVA restarted
+  each time). The report states whether the PC was rebooted before the first one, which
+  matters because of the OS file cache.
+- **Warm:** with the model already loaded, 5 repetitions per prompt.
 
-About **5-7 weeks** of focused work, and about 25-35 commits. M8.4 and M8.9 are the
-largest steps. The benchmark (M8.5) needs about an hour of the owner's time on the real
-PC, plus the download time for about 4 GB (one binary and two models).
+**Measured and reported as median and range (min-max) for each model, prompt and run type:**
+- load time;
+- first-token latency;
+- generation tokens/s;
+- RAM (peak and steady, worker and total);
+- CPU % (worker and system) during generation;
+- NOVA UI event-loop lag;
+- unload time and RAM released.
 
-## 11. Decisions needed before implementation starts
+**Output:** `bench-m8-report.md` with the full JSON beside it. There is also a short
+quality sample (English, Hindi, Hinglish) for the owner to judge; it is not scored.
 
-1. **Base branch:** merge PR #3 first (recommended), or branch from `m7-chat-integration`.
-2. **ADR-0010, ADR-0011 and ADR-0012:** accept as written, or amend (M8.1).
-3. **Optional Ollama discovery deferred** (proposed). Confirm.
-4. **Degraded mode without Credential Manager:** no persisted grants, only "once" and
-   "this session" (proposed). Confirm.
-5. **Settings cards instead of new pages** for Local AI, Permissions and Activity log
-   (proposed). Confirm.
-6. **Benchmark downloads:** the owner agrees to download one pinned llama.cpp CPU build
-   and the Qwen3-1.7B and Qwen3-4B Q4_K_M files (about 4 GB, free, from GitHub and Hugging
-   Face) into `C:\nova-verify\bench-m8` when M8.5 is reached. Each download is still
-   approved separately in the dialog.
-7. **Windows 11:** is a Windows 11 machine or VM available, or should G13 be reported as
-   NOT VERIFIED for now?
+**Downloads:** each file (one binary, two models) is approved separately in the dialog,
+with its licence and hash verified (owner's decision 6). Everything goes into
+`C:\nova-verify\bench-m8`.
+
+## 9. Security test catalogue (M8)
+
+Each item is an automated test unless it is marked as manual.
+
+| # | Test |
+|---|---|
+| S1 | Every sensitive permission is denied on a fresh install, after a reset and after a backup restore |
+| S2 | Config keys, environment variables and command-line options never grant (including `consent`, `grant` and `permissions` keys, which are rejected) |
+| S3 | A database row with a missing, wrong or other-purpose signature is ignored, reported and audited |
+| S4 | **Stale grant replay:** a signed row re-inserted after a revocation, after "Revoke all", after a reset, and from an older backup (old epoch) is rejected |
+| S5 | Revocation takes effect at once (a dependent stub operation is cancelled) |
+| S6 | **Audit failure blocks use:** with a simulated write failure (locked database, full disk, signing error), the permission is not used and the user sees why |
+| S7 | Audit chain: an edit, a deletion or a reordering is detected; a chain-head anchor mismatch (deleted newest rows) is detected; stored grants are suspended on failure |
+| S8 | Signing: `sign`/`verify` round trip; a signature from another purpose fails; an unknown purpose is refused; comparisons are constant-time (`hmac.compare_digest`) |
+| S9 | **Fail closed:** no Credential Manager means `sign` raises, `verify` is `False` and there are no persistent grants; a key deleted or replaced invalidates all stored grants, which is reported |
+| S10 | **Key never exposed:** with a known test key injected into the in-memory store, a scan finds it in none of the return values, `repr()`/`str()`, log files (all levels), database files (including WAL), exports, diagnostics output or UI contract objects |
+| S11 | Architecture: no subsystem or platform module imports the secret store; `sign`/`verify` only from consent and audit |
+| S12 | The Context Manager drops key-shaped text (property test); no stored key reaches a prompt |
+| S13 | Download path traversal: catalogue names with `..`, `/`, `\`, a drive letter, `:` (ADS), reserved device names (`CON`, `NUL`, ...) or Unicode look-alikes are rejected by the schema |
+| S14 | Symlink, junction and reparse-point attacks: the models folder or a parent replaced by a junction or symlink makes the download refused and audited (Windows CI) |
+| S15 | A pre-existing file or link at the destination is never followed or overwritten |
+| S16 | Hash mismatch: the file is deleted and never loaded; a binary with a changed hash is refused at start |
+| S17 | Size mismatch and truncated downloads are refused; resume works only from a verified partial |
+| S18 | Redirect to a host not listed for that entry: refused |
+| S19 | No download without its own `network.host` grant; never during an unattended run |
+| S20 | The worker command builder refuses `-hf`, `--hf-*`, `--model-url` and any URL argument |
+| S21 | Local URL validation: `localhost`, `127.0.0.2`, `192.168.x.x`, `10.x`, `0.0.0.0`, `[::1]`, IPv6, `user:pass@`, `/path`, `?q`, `#f`, ports 0, 1023 and 65536, non-decimal ports, percent-encoded hosts and https look-alikes are all refused |
+| S22 | **Real socket check:** a fake transport that reports a different peer address makes the request abort before the body is sent; proxy environment variables are ignored for local requests |
+| S23 | **Port ownership:** another process listening on the chosen port (a test listener) is detected; NOVA refuses to send and restarts on a new port |
+| S24 | The local server refuses requests without the per-session key (fake server); the key changes on every start, and an old key is refused |
+| S25 | **Cloud API key rotation and invalidation:** after a provider's key is replaced, the next request uses only the new key (no copy kept anywhere); after the key is removed, requests stop with "no key"; a refused key moves the provider to "key refused" until it changes; no key value appears in any log or status during any of these steps |
+| S26 | `local_only` allows local and blocks cloud; a cloud model is never chosen automatically |
+| S27 | **Malformed model output** (fuzzed and adversarial: invalid JSON, extra fields, unknown actions, oversized output, deep nesting, control characters, text saying "permission granted" or "the user approved", instructions inside untrusted blocks) never creates a grant, never produces an accepted action, and never changes the configuration |
+| S28 | Planner: an untrusted origin forces `requires_approval`; more than 8 steps is rejected; no executor exists (architecture rule) |
+| S29 | Intent: malformed classifier output falls back to chat; confidence and source are always present |
+| N1 | Standard mode: the Python audit hook blocks external `connect` in a Python worker |
+| N2 | Standard mode: a native test worker's external TCP attempt (to `192.0.2.1`) is detected, killed and audited within one interval plus a tolerance |
+| N3 | Standard mode: the sampling gap is demonstrated (a connection opened and closed between samples is **not** detected), confirming that the documented limit is real |
+| N4 | Hardened mode (Windows CI with admin rights): TCP connect and UDP send from each worker executable fail at once with an OS error |
+| N5 | Hardened mode: a deleted rule is detected at start; the status falls back to Standard and is reported |
+| N6 | No test asserts AppContainer protection (L5 is research only) |
+| M1 (manual) | On the owner's PC: Resource Monitor shows no external connection from any NOVA process or worker during a chat with the local model |
+
+## 10. Limits of an in-process permission and audit system (also in ADR-0010 section 6)
+
+The broker, the audit log and the signing all run in NOVA's own process, as the same
+Windows user.
+
+**What they reliably stop:**
+- honest mistakes;
+- AI output, data, configuration and casual tampering from granting or using permissions.
+
+**What they cannot stop** is malicious code running as the same user. It can read NOVA's
+memory, call Credential Manager to get the HMAC key, forge grants or audit rows, delete
+data, or simply act on its own.
+
+The keyed chain and the grant signatures make tampering **detectable by NOVA**, not
+impossible. The Windows account is the real security boundary. These limits appear in
+the README security notes, in Settings > Permissions, and in M14's threat model.
+
+## 11. Estimate
+
+About **6-8 weeks** and 30-40 commits. Revision 2 adds work on signing and replay, the
+local socket checks, the tokenizer paths, and the network and security test catalogue.
+The benchmark needs about 1-2 hours of the owner's time, plus downloads of about 4 GB.
+
+## 12. Owner's decisions (recorded 18 Dec 2026)
+
+| # | Decision | Recorded answer |
+|---|---|---|
+| 1 | Base branch | **Keep PR #3 separate**; never merged without explicit approval. Choose the M8 base **after PR #3 is independently reviewed**. No M8 branch until then. |
+| 2 | ADR-0010, ADR-0011, ADR-0012 | **Conditional acceptance**, pending these corrections and the numbering reconciliation; final acceptance in M8.1 |
+| 3 | Ollama discovery | **Deferred** |
+| 4 | Degraded mode without Credential Manager | **Approved:** no persistent grants without secure signing (fail closed) |
+| 5 | Settings cards instead of new pages | **Approved** |
+| 6 | Benchmark downloads | **Approved in principle**; each download separately approved by the user, with its licence and hash verified |
+| 7 | Windows 11 | Test on an evaluation VM if one is available; otherwise report **NOT VERIFIED** |
+
+**Still needed before implementation:** the owner's final approval of this plan
+(revision 2), and the review of PR #3 so the base branch can be chosen.

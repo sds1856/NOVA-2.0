@@ -117,9 +117,13 @@ Defined in [ADR-0010](../adr/0010-consent-gated-permissions.md). Summary:
      no window can show it.
   3. Every decision is written to the Audit Log **before** the permission is used.
 - **Storage:** grants are kept in table `consent_grants` (schema v4). They are **signed
-  with an HMAC** whose key lives in Credential Manager. This does not stop a determined
-  local attacker, but a database copied, edited or injected from elsewhere is detected,
-  and its grants are ignored and reported.
+  with an HMAC** whose key lives in Credential Manager and never leaves the store:
+  callers get only `sign()`/`verify()` with a purpose label (ADR-0010 section 3a). A grant
+  epoch, also in Credential Manager, makes grants from before a revoke, reset or restore
+  invalid (no stale replay). If Credential Manager is unavailable, signing fails closed:
+  no persistent grants, only per-use prompts. This does not stop a determined local
+  attacker, but a database copied, edited or injected from elsewhere is detected, and
+  its grants are ignored and reported.
 - **Supersedes ADR-0005's reserved table** (decision D2). Kernel modules still cannot
   request consent-gated permissions in their manifest; only subsystem services and
   skills (through the Skill Engine) can.
@@ -130,8 +134,12 @@ Defined in [ADR-0010](../adr/0010-consent-gated-permissions.md). Summary:
   - time and correlation id;
   - actor (user, brain, skill, workflow, system);
   - action, target (redacted), decision and outcome.
-- **Tamper evidence:** each row carries the SHA-256 of the previous row (a hash chain),
-  checked by `nova --diagnose`.
+- **Tamper evidence:** each row carries a keyed MAC over the previous row's MAC (a keyed
+  chain, purpose `audit.chain.v1`), with the chain head anchored in Credential Manager,
+  checked by `nova --diagnose`. Without Credential Manager the chain is unkeyed and
+  marked so. If an audit write fails, the sensitive permission is not used.
+- **Limits:** an in-process audit and permission system is a misuse guard, not a
+  security boundary against code already running as the user (ADR-0010 section 6).
 - **Privacy:** no message text, no secrets, no OCR text. Retention can be configured
   (default 180 days), with export.
 

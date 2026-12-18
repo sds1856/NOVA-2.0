@@ -1,7 +1,8 @@
 # ADR-0012: Third-party software, model and voice licensing
 
-- **Status:** Proposed (M8-M16 planning, branch `m8-m16-planning`). Takes effect when the
-  owner accepts it at the start of M8.
+- **Status:** Proposed. **Conditionally accepted** by the owner on 18 Dec 2026, pending
+  corrections and the numbering reconciliation in [INDEX.md](INDEX.md). Final acceptance
+  happens in M8.1.
 - **Related:** [M8-M16-TECH-STACK.md](../roadmap/M8-M16-TECH-STACK.md),
   [M8-M16-RISK-REGISTER.md](../roadmap/M8-M16-RISK-REGISTER.md) R-L1 to R-L5.
 
@@ -55,8 +56,10 @@ not be guessed.
    - the date it was verified, and who verified it;
    - restrictions, if any.
 
-   An entry without a verified licence for that exact version is not added. The licence
-   is shown to the user before every download.
+   An entry without a verified licence for that exact version is not added.
+   - Every download, including the M8 benchmark files, needs its **own** approval by the
+     user. The dialog shows the licence, the host, the size and the expected SHA-256.
+   - A downloaded file whose hash differs from the catalogue is deleted and never used.
 6. **Dependencies:**
    - each new dependency is added with its licence noted in the milestone's ADR;
    - `uv.lock` pins versions;

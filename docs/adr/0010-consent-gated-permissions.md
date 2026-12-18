@@ -1,7 +1,8 @@
 # ADR-0010: Consent-gated permissions and the Permission Broker
 
-- **Status:** Proposed (M8-M16 planning, branch `m8-m16-planning`). Takes effect only when
-  the owner accepts it at the start of M8. Once accepted, it **replaces the
+- **Status:** Proposed. **Conditionally accepted** by the owner on 18 Dec 2026, pending
+  corrections (revision 2 of this ADR, below) and the numbering reconciliation in
+  [INDEX.md](INDEX.md). Final acceptance happens in M8.1, and the ADR takes effect only then. Once accepted, it **replaces the
   reserved-permission table in ADR-0005** for subsystem services and skills. Everything
   else in ADR-0005 stays: module manifests, no third-party code, no dynamic loading, and
   in-process checks being misuse guards.
@@ -45,8 +46,8 @@ worker process and every kernel module. No consent dialog can grant it.
 
 - Only the existing approved path is allowed: `reveal_for_request()` in
   `nova.ai.providers.*` (ADR-0002) puts a key into an HTTP header for its own provider.
-  The F1 HMAC check reaches its key through a dedicated core function and never returns
-  that key to callers.
+  The consent HMAC key is used only **inside** the secret store, through `sign()` and
+  `verify()` (section 3a). No function anywhere returns that key.
 - A key never appears in a prompt, context, memory, action argument, plan, workflow,
   log, audit record or UI. The Context Manager scans every piece of context for
   key-shaped text, using the same detector that already refuses chat messages
@@ -73,9 +74,49 @@ A grant requires **all** of the following:
    - **until a date**.
 4. An audit record (F2 Audit Log) of the request, the decision, the scope, the duration and
    the requester, written **before** the permission is used.
+   - **Audit failure blocks use.** If the record cannot be written (database error, disk
+     full, signing unavailable), the permission is **not** used. The request fails with a
+     visible message.
+   - If the audit chain fails verification at startup or on demand, every stored grant is
+     suspended. Each sensitive use then needs fresh consent until the user has seen the
+     problem in Settings > Activity log.
 
 Requests with no UI to show them are denied: headless runs, unattended automation, a
 locked screen and prompt timeouts.
+
+### 3a. Signing, failing closed, and replay protection
+
+1. **The HMAC key never leaves the secret store.**
+   - `SecretStore.sign(purpose, data) -> bytes` and
+     `SecretStore.verify(purpose, data, signature) -> bool` compute HMAC-SHA256 inside the
+     store.
+   - The key is 32 random bytes, created by the store on first use and saved as its own
+     Credential Manager entry.
+   - No method, property, `repr()`, log line, exception, database row or UI element
+     contains it.
+2. **Domain separation.**
+   - `purpose` must be one of a fixed, registered set: `consent.grant.v1`,
+     `consent.epoch.v1`, `audit.chain.v1`.
+   - The signed message is `purpose` + a length prefix + `data`. A signature made for one
+     purpose never verifies for another. An unknown purpose is refused.
+3. **Fail closed.**
+   - When Credential Manager is unavailable (degraded mode, Linux, a broken backend),
+     `sign()` raises and `verify()` returns `False`.
+   - Grants are then **never persisted**: only "once" and "this session" are offered, in
+     memory, and the UI says why.
+   - Every stored grant fails verification and is ignored.
+   - If the key is deleted or replaced, every stored grant becomes invalid, and this is
+     reported.
+4. **Replay and stale grants.**
+   - A grant row's signature covers its id, permission, scope, requester, duration,
+     expiry and the current **grant epoch**.
+   - The epoch is a counter kept in Credential Manager (not in the database). It
+     increases on every revocation, "Revoke all", reset and restore, and the remaining
+     active grants are re-signed with the new epoch.
+   - A row copied back from an old backup, or re-inserted after revocation, carries an
+     old epoch and is rejected and audited.
+   - "Once" and "session" grants are never written to the database, so they cannot be
+     replayed after a restart.
 
 ### 4. What can never grant a permission
 
@@ -104,14 +145,28 @@ claims "the user already approved" is plain text, with no effect.
 - "Revoke all" exists, and a NOVA reset clears all grants.
 - Every revocation is audited.
 
-### 6. Trust model and limits
+### 6. Trust model and limits of an in-process permission and audit system
 
-The broker runs inside NOVA's process. Like every in-process check, it stops mistakes
-and stops AI output from acting on its own. It **does not stop malicious code running
-as the same Windows user**: such code could edit NOVA's files, read its memory or use
-its own access. The HMAC makes database tampering detectable, not impossible. The
-Windows account boundary remains the real security boundary. M14 reviews this, and
-ADR-0011 covers the worker processes.
+The broker and the audit log run **inside NOVA's own process**. They reliably stop:
+- honest programming mistakes;
+- AI output, data and configuration from granting or using permissions;
+- casual tampering with NOVA's database.
+
+They **cannot** stop malicious code running as the same Windows user. Such code can:
+- read NOVA's memory, patch NOVA's code, or call Credential Manager itself, which lets it
+  obtain the HMAC key and forge grants or audit rows;
+- delete or replace NOVA's database, binaries or Credential Manager entries;
+- act directly, without NOVA.
+
+The HMAC and the keyed audit chain therefore make tampering **detectable by NOVA**, not
+impossible.
+- An attacker with the key can rewrite history.
+- Deleting the newest audit rows is detectable only up to the last chain head anchored in
+  Credential Manager.
+
+The Windows account boundary is the real security boundary. Code-level checks are not a
+sandbox (ADR-0005). M14 reviews these limits, and ADR-0011 covers worker processes. The
+limits are stated in the security guide and in Settings > Permissions.
 
 ## Consequences
 
@@ -120,7 +175,17 @@ ADR-0011 covers the worker processes.
   register requesters and scopes.
 - The ADR-0005 rule that kernel modules can't use sensitive permissions stays.
   Subsystems use the broker instead.
-- Tests: denied by default; every non-UI source fails to grant (config, environment,
-  database edits without a valid HMAC, model text, untrusted text); revocation takes
-  effect at once; every decision is audited; there is no route from any subsystem to
-  secrets.
+- Tests:
+  - denied by default;
+  - every non-UI source fails to grant: config, environment, command line, database
+    edits without a valid HMAC, malformed or adversarial model output, untrusted text;
+  - revocation takes effect at once;
+  - every decision is audited, and an audit failure blocks use;
+  - **stale grant replay** after a revocation, "Revoke all", reset and backup restore is
+    rejected;
+  - a signature for one purpose fails for another;
+  - fail-closed behaviour without Credential Manager, and after the key is deleted or
+    replaced;
+  - the key never appears in return values, `repr()`, logs, database records, exports or
+    UI contracts (a scan with a known test key);
+  - there is no route from any subsystem to secrets.
