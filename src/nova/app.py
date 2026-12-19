@@ -46,8 +46,10 @@ from nova.ai.providers import (
 )
 from nova.ai.providers.chat_completions import RevealableKey
 from nova.ai.service import AIService, create_ai_service
+from nova.core.audit import AuditLog, AuditState, ChainMode
 from nova.core.config import AIProviderOptions, LoadedConfig, NovaSettings, load_config
 from nova.core.connectivity import ConnectivityMonitor, Probe, tcp_probe
+from nova.core.consent import PermissionBroker
 from nova.core.errors import DataPathError, NovaError, StorageError
 from nova.core.health import HealthReport, ServiceState
 from nova.core.kernel import Kernel, ShutdownSummary
@@ -98,6 +100,8 @@ class CoreServices:
     connectivity: ConnectivityMonitor
     health: HealthReport
     ai: AIService
+    audit: AuditLog
+    consent: PermissionBroker
 
     def close(self) -> None:
         try:
@@ -194,6 +198,9 @@ def start_core_services(
             "stored insecurely)",
         )
 
+    # -- activity log and permission broker (M8, ADR-0010)
+    audit, consent = _start_permissions(storage, secrets, settings.audit.keep_days, health)
+
     # -- connectivity
     try:
         monitor = ConnectivityMonitor.from_settings(settings.connectivity, probe=probe)
@@ -209,7 +216,55 @@ def start_core_services(
 
     for problem in health.problems:
         logger.warning("Service %s is %s: %s", problem.name, problem.state.value, problem.reason)
-    return CoreServices(paths, loaded, log_status, storage, secrets, monitor, health, ai)
+    return CoreServices(
+        paths, loaded, log_status, storage, secrets, monitor, health, ai, audit, consent
+    )
+
+
+def _start_permissions(
+    storage: Storage, secrets: SecretStore, keep_days: int, health: HealthReport
+) -> tuple[AuditLog, PermissionBroker]:
+    """Open the activity log, apply retention, verify it, and start the broker.
+
+    Start-up writes nothing to Credential Manager unless retention deletes old entries
+    (which is itself recorded). With no window attached yet, every request is denied.
+    """
+    audit = AuditLog(storage, secrets)
+    try:
+        removed = audit.prune(keep_days)
+        if removed:
+            logger.info("Deleted %d activity log entries older than %d days", removed, keep_days)
+    except NovaError as exc:
+        logger.warning("Activity log retention skipped: %s", exc.message)
+    consent = PermissionBroker(storage, secrets, audit)
+    state = consent.check_audit_chain()
+    set_permission_health(health, audit, consent, state)
+    return audit, consent
+
+
+def set_permission_health(
+    health: HealthReport, audit: AuditLog, consent: PermissionBroker, state: AuditState
+) -> None:
+    summary = audit.check_chain().summary()
+    if state is AuditState.TAMPERED:
+        health.set("audit", ServiceState.FAILED, summary + "; saved permissions suspended")
+    elif state is AuditState.UNVERIFIABLE:
+        health.set("audit", ServiceState.DEGRADED, summary)
+    elif audit.mode is ChainMode.UNKEYED:
+        health.set(
+            "audit",
+            ServiceState.DEGRADED,
+            f"{summary}; unkeyed: without Credential Manager, deliberate edits cannot be detected",
+        )
+    else:
+        health.set("audit", ServiceState.OK, f"{summary} (keyed)")
+    status = consent.status()
+    degraded = not status.persistent_available or not status.epoch_ok or status.suspended
+    health.set(
+        "permissions",
+        ServiceState.DEGRADED if degraded else ServiceState.OK,
+        status.summary() + "; everything is denied until you approve it in NOVA's window",
+    )
 
 
 def _tidy_chat_history(storage: Storage, keep_days: int) -> None:
@@ -446,6 +501,18 @@ def render_diagnostics(services: CoreServices, kernel: Kernel | None = None) -> 
     lines.append(
         f"  stored names   {', '.join(names) if names else '(none)'}  [values never shown]"
     )
+    verification = services.audit.check_chain()
+    consent_status = services.consent.status()
+    lines += [
+        "",
+        "Permissions (ADR-0010)",
+        f"  activity log   {verification.summary()}",
+        f"  chain          {services.audit.mode.value}"
+        + ("" if services.audit.mode.value == "keyed" else " (no Credential Manager)"),
+        f"  grants         {consent_status.summary()}",
+        "  limits         in-process checks stop mistakes, AI output and data from granting;",
+        "                 they cannot stop malicious code running as your Windows user",
+    ]
     lines += [
         "",
         "Connectivity",

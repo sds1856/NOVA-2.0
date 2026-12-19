@@ -48,6 +48,8 @@ class TestHealthyStartup:
             "secrets",
             "connectivity",
             "ai",
+            "audit",
+            "permissions",
         }
         assert services.health.services["ai"].reason == (
             "no AI provider is set up; built-in commands only (/help)"
@@ -304,3 +306,115 @@ class TestCli:
         monkeypatch.setenv("NOVA_HOME", str(blocker / "NOVA"))
         assert app.main([]) == app.EXIT_FATAL
         assert "cannot start" in capsys.readouterr().err
+
+
+class TestPermissionsAtStartup:
+    """M8.2: the activity log and the Permission Broker start with NOVA."""
+
+    def start(self, backend: MemoryKeyring | None = None) -> app.CoreServices:
+        return app.start_core_services(
+            console_stream=io.StringIO(), secret_store_factory=memory_store_factory(backend)
+        )
+
+    def test_fresh_start_is_ok_and_denies_everything(self) -> None:
+        svc = self.start()
+        try:
+            assert svc.health.get("audit").state is ServiceState.OK  # type: ignore[union-attr]
+            permissions = svc.health.get("permissions")
+            assert permissions is not None
+            assert permissions.state is ServiceState.OK
+            assert "everything is denied until you approve it" in permissions.reason
+            assert svc.consent.grants() == []
+            report = app.render_diagnostics(svc)
+            assert "Permissions (ADR-0010)" in report
+            assert "activity log   Activity log: no entries yet" in report
+            assert "chain          keyed" in report
+            assert "cannot stop malicious code" in report
+        finally:
+            svc.close()
+
+    def test_start_up_writes_nothing_to_credential_manager(self) -> None:
+        backend = MemoryKeyring()
+        svc = self.start(backend)
+        svc.close()
+        assert backend.data == {}
+
+    def test_without_credential_manager_the_chain_is_unkeyed_and_degraded(self) -> None:
+        def unavailable(*, index: object = None) -> object:
+            from nova.core.secret_store import UnavailableSecretStore
+
+            return UnavailableSecretStore("not on this OS")
+
+        svc = app.start_core_services(
+            console_stream=io.StringIO(),
+            secret_store_factory=unavailable,  # type: ignore[arg-type]
+        )
+        try:
+            svc.audit.record(
+                actor="system", action="test.entry", target="t", decision="n-a", outcome="done"
+            )
+            audit = svc.health.get("audit")
+            assert audit is not None
+            assert audit.state is ServiceState.DEGRADED
+            assert "unkeyed" in audit.reason
+            permissions = svc.health.get("permissions")
+            assert permissions is not None
+            assert permissions.state is ServiceState.DEGRADED
+            assert "not saved" in permissions.reason
+            assert "chain          unkeyed (no Credential Manager)" in app.render_diagnostics(svc)
+        finally:
+            svc.close()
+
+    def test_a_tampered_log_fails_health_and_suspends_grants(self, nova_home: Path) -> None:
+        backend = MemoryKeyring()
+        svc = self.start(backend)
+        svc.audit.record(
+            actor="user", action="test.entry", target="t", decision="granted", outcome="used"
+        )
+        svc.close()
+        conn = sqlite3.connect(nova_home / "data" / "nova.db")
+        conn.execute("UPDATE audit_log SET decision = 'denied'")
+        conn.commit()
+        conn.close()
+        svc = self.start(backend)
+        try:
+            audit = svc.health.get("audit")
+            assert audit is not None
+            assert audit.state is ServiceState.FAILED
+            assert "TAMPERED" in audit.reason
+            assert svc.consent.status().suspended
+        finally:
+            svc.close()
+
+    def test_old_entries_are_deleted_at_start_up(
+        self, nova_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        backend = MemoryKeyring()
+        svc = self.start(backend)
+        svc.audit.record(
+            actor="system", action="test.entry", target="t", decision="n-a", outcome="done"
+        )
+        svc.close()
+        conn = sqlite3.connect(nova_home / "data" / "nova.db")
+        old = conn.execute("SELECT * FROM audit_log").fetchone()
+        conn.close()
+        assert old is not None
+        monkeypatch.setenv("NOVA_AUDIT__KEEP_DAYS", "1")
+        # Pretend the entry is old by moving the clock of the retention check forward.
+        import nova.core.audit as audit_module
+
+        real_datetime = audit_module.datetime
+
+        class Later(real_datetime):  # type: ignore[misc, valid-type]
+            @classmethod
+            def now(cls, tz: object = None) -> real_datetime:  # type: ignore[override]
+                return real_datetime.now(tz) + audit_module.timedelta(days=3)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(audit_module, "datetime", Later)
+        svc = self.start(backend)
+        try:
+            actions = [e.action for e in svc.audit.entries()]
+            assert actions == ["audit.prune"]
+            assert svc.health.get("audit").state is ServiceState.OK  # type: ignore[union-attr]
+        finally:
+            svc.close()

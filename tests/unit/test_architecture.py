@@ -933,3 +933,89 @@ def test_signing_call_detector_flags(snippet: str) -> None:
 )
 def test_signing_call_detector_ignores(snippet: str) -> None:
     assert not find_signing_calls(snippet)
+
+
+# ---------------------------------------------------------------- M8 foundations
+
+# The permission, audit and action modules make decisions only: no network, no processes,
+# no UI, no AI layer, and (except through the Signer they are handed) no secrets.
+M8_FOUNDATION_FILES = tuple(
+    CORE / f"{name}.py" for name in ("integrity", "audit", "consent", "actions", "untrusted")
+)
+M8_FOUNDATION_FORBIDDEN = (
+    "socket",
+    "ssl",
+    "http",
+    "httpx",
+    "urllib",
+    "subprocess",
+    "ctypes",
+    "keyring",
+    "nova.core.secret_store",
+    "nova.ai",
+    "nova.ui",
+    "nova.runtime",
+    "PySide6",
+)
+# No action executor exists in M8 (ADR-0013 section 6): nothing may define one.
+EXECUTOR_NAMES = frozenset({"execute", "execute_action", "run_action", "perform", "perform_action"})
+
+
+def foundation_import_violations(source: str, package: str) -> list[str]:
+    return [
+        f"line {line}: {name}"
+        for line, name in resolved_imports(source, package)
+        if _starts(name, M8_FOUNDATION_FORBIDDEN)
+    ]
+
+
+def find_executors(source: str) -> list[str]:
+    findings: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in EXECUTOR_NAMES:
+            findings.append(f"line {node.lineno}: def {node.name}")
+        elif isinstance(node, ast.ClassDef) and "executor" in node.name.lower():
+            findings.append(f"line {node.lineno}: class {node.name}")
+    return findings
+
+
+def test_m8_foundations_make_decisions_only() -> None:
+    assert all(path.is_file() for path in M8_FOUNDATION_FILES)
+    assert not _violations(list(M8_FOUNDATION_FILES), foundation_import_violations)
+
+
+def test_no_action_executor_exists_in_m8() -> None:
+    offenders = [
+        f"{path.relative_to(SRC)} {finding}"
+        for path in python_files(SRC)
+        for finding in find_executors(path.read_text(encoding="utf-8"))
+    ]
+    assert not offenders, offenders
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import httpx",
+        "from subprocess import run",
+        "from nova.core.secret_store import KeyringSecretStore",
+        "import keyring",
+        "from nova.ai.service import AIService",
+        "from ..ui import contracts",
+    ],
+)
+def test_foundation_import_detector_flags(snippet: str) -> None:
+    assert foundation_import_violations(snippet, "nova.core")
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def execute(request): ...",
+        "async def run_action(r): ...",
+        "class SkillExecutor: ...",
+        "class A:\n    def perform(self): ...",
+    ],
+)
+def test_executor_detector_flags(snippet: str) -> None:
+    assert find_executors(snippet)
