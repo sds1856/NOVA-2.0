@@ -65,9 +65,9 @@ REFUSED = [
     "http:/127.0.0.1:8080",
     "http//127.0.0.1:8080",
     "ws://127.0.0.1:8080",
-    "http://127.0.0.1:８０８０",  # fullwidth digits
-    "http://127。0。0。1:8080",  # ideographic full stops
-    "http://١٢٧.0.0.1:8080",  # Arabic-Indic digits
+    "http://127.0.0.1:\uff18\uff10\uff18\uff10",  # fullwidth digits
+    "http://127\u30020\u30020\u30021:8080",  # ideographic full stops
+    "http://\u0661\u0662\u0667.0.0.1:8080",  # Arabic-Indic digits
     "http://127.0.0.1:8080\n",
     " http://127.0.0.1:8080",
     "http://127.0.0.1:8080 ",
@@ -80,7 +80,7 @@ REFUSED = [
 def test_s21_anything_but_the_exact_local_form_is_refused(url: str) -> None:
     with pytest.raises(ValueError, match=r"exactly http://127\.0\.0\.1"):
         local_port(url)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="local endpoint"):
         Endpoint(url, "model", kind=ProviderKind.LOCAL)
 
 
@@ -95,12 +95,12 @@ def test_s21_valid_local_endpoints(port: int) -> None:
 
 @pytest.mark.parametrize("port", [0, 80, 1023, 65536, -1])
 def test_s21_local_url_refuses_bad_ports(port: int) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="local endpoint"):
         local_url(port)
 
 
 def test_s21_cloud_endpoints_stay_https_only() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="https"):
         Endpoint("http://127.0.0.1:8080", "model")  # cloud is the default kind
     assert Endpoint("https://api.example.com/v1", "m").client_base == "https://api.example.com/v1"
 
@@ -114,7 +114,7 @@ class SessionKey:
 
 
 def _reply() -> bytes:
-    events = [
+    events: list[dict[str, object]] = [
         {"choices": [{"delta": {"content": "Hello"}}]},
         {"choices": [{"delta": {}, "finish_reason": "stop"}]},
     ]
