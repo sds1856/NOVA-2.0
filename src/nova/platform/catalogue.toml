@@ -8,10 +8,15 @@
 # Entries are added only after the licence and the SHA-256 of that exact file have been
 # verified. M8.5 (owner-approved 19 Dec 2026): the two Qwen3 benchmark candidates. Their
 # SHA-256 is Qwen's own published value (Hugging Face LFS metadata at the pinned
-# revision), and a full download of each file was checked against it. The llama-server
-# Windows binary (llama.cpp b13505, win-cpu-x64 zip) is NOT listed yet: it is added only
-# once its real SHA-256 has been verified. Neither model is a default: the owner chooses
-# after the benchmark on their PC.
+# revision), and a full download of each file was checked against it. Neither model is a
+# default: the owner chooses after the benchmark on their PC.
+#
+# llama-server (llama.cpp b13505, official win-cpu-x64 release zip): the zip's SHA-256
+# was computed from a download of the release file, and the owner confirmed it matches
+# the digest GitHub shows for that asset (19 Dec 2026). NOVA unpacks only the 23 files
+# listed: llama-server.exe and the DLLs it imports (read from the PE import tables), the
+# CPU variants llama.cpp chooses from at start, and the OpenMP licence. Not unpacked:
+# ggml-rpc.dll (network backend), llama-connect.exe (peer-to-peer tunnel), other tools.
 #
 # Hugging Face serves model files from its CDN: huggingface.co answers with a redirect
 # to us.aws.cdn.hf.co. A PC that is sent to another CDN host has that download refused
@@ -80,3 +85,135 @@ languages = ["en", "hi"]
 url = "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/90862c4b9d2787eaed51d12237eafdfe7c5f6077/Qwen3-1.7B-Q8_0.gguf"
 hosts = ["huggingface.co", "us.aws.cdn.hf.co"]
 restrictions = ""
+
+[[file]]
+id = "llama-server-b13505-win-x64"
+kind = "binary"
+name = "llama-b13505-bin-win-cpu-x64.zip"
+revision = "b13505"
+licence = "MIT (llama.cpp); libomp.dll: Apache-2.0 WITH LLVM-exception"
+licence_url = "https://github.com/ggml-org/llama.cpp/blob/918ce9594ed1b10777cc19cea9b0627758b2c53f/LICENSE"
+verified = "2026-12-19"
+verified_by = "Claude Code session (hashes computed); owner confirmed the GitHub digest"
+size = 27716356
+sha256 = "266620a727333f72a1c3bc9426bcaf364fbdcfe7bf1446e99459b0c33d13565b"
+ram_mb = 0
+languages = []
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13505/llama-b13505-bin-win-cpu-x64.zip"
+hosts = ["github.com", "release-assets.githubusercontent.com"]
+restrictions = ""
+
+[[file.unpack]]
+name = "llama-server.exe"
+size = 10240
+sha256 = "fe4a5ec95ac5c83278062bfc33e991a8621429d7895eae0ed12a1e3a862f2f2e"
+
+[[file.unpack]]
+name = "llama-server-impl.dll"
+size = 10650112
+sha256 = "25d7708afd0b4b7ab8ad315d79fa60460936d158613ca42504cab686c41ccd38"
+
+[[file.unpack]]
+name = "llama-common.dll"
+size = 8945152
+sha256 = "bf404faa64a2d2640d38742c0bd269ff25f7d90040f5a4cd3fa62c9f66485899"
+
+[[file.unpack]]
+name = "llama.dll"
+size = 4687360
+sha256 = "53b7e2235c02995910a7f85b07fff90cf681f60a79af1443e2dec60b5112c745"
+
+[[file.unpack]]
+name = "mtmd.dll"
+size = 3505664
+sha256 = "f12d9ea421c543076fc1793992adfa0e532b56d881b9ae3a8abb77f501bd6be3"
+
+[[file.unpack]]
+name = "ggml.dll"
+size = 78848
+sha256 = "f660bc899fb3d1f6785f6736bb3e9c6d2f72d84d7abaaba2f15b0ef2bf6208a2"
+
+[[file.unpack]]
+name = "ggml-base.dll"
+size = 889856
+sha256 = "84dde7c51e0ef0e0c13afebf6c9b8367d63b139fe0c9415e147b09ef4f1a438b"
+
+[[file.unpack]]
+name = "libomp.dll"
+size = 856064
+sha256 = "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"
+
+[[file.unpack]]
+name = "ggml-cpu-alderlake.dll"
+size = 1545216
+sha256 = "0b4684f646c1713d2ebfb9619725aa84fb45513b036eb04639067ee1ba7a83b0"
+
+[[file.unpack]]
+name = "ggml-cpu-cannonlake.dll"
+size = 1782784
+sha256 = "71730b44f4c1573a847d8285126fdc06ba221bc97ee20499f9d563ea55a68d9c"
+
+[[file.unpack]]
+name = "ggml-cpu-cascadelake.dll"
+size = 1750016
+sha256 = "3d6598424efafaff1a4af8ab6bd610f182990d2e59cc84b31d1f78665360569a"
+
+[[file.unpack]]
+name = "ggml-cpu-cooperlake.dll"
+size = 1759744
+sha256 = "2b8ed54b070b148392cfb41ff42be84be8fc12fc36bfb684f4908462a4783e0c"
+
+[[file.unpack]]
+name = "ggml-cpu-haswell.dll"
+size = 1553920
+sha256 = "323f085275c9cb6796e1f31f90241a60fbd52fc76a703e273fdac922d9a688fa"
+
+[[file.unpack]]
+name = "ggml-cpu-icelake.dll"
+size = 1761280
+sha256 = "64c4b2b9767d7b2f2fa9c0ec3a3205facebcaf895f280690dafdefdff1847021"
+
+[[file.unpack]]
+name = "ggml-cpu-ivybridge.dll"
+size = 1419264
+sha256 = "f9b048db20ae570a48fb6c4adfd06e493ddd65d132315bb95ccdf61ded9cd295"
+
+[[file.unpack]]
+name = "ggml-cpu-piledriver.dll"
+size = 1415168
+sha256 = "89056798361971a29ec91a64b749dd0c04736972c512e2f9959099a2f60b4522"
+
+[[file.unpack]]
+name = "ggml-cpu-sandybridge.dll"
+size = 1391616
+sha256 = "38859c29ef4f72f100982aec3f7b1a8d5eb31fd86db69754f2a4623df89e9451"
+
+[[file.unpack]]
+name = "ggml-cpu-sapphirerapids.dll"
+size = 2039808
+sha256 = "a61477907cf650fa1cf741e0d3ee69e1a9f9e7a21fb9d90cca8f2affca0038ca"
+
+[[file.unpack]]
+name = "ggml-cpu-skylakex.dll"
+size = 1774592
+sha256 = "705b83e86ac1839829e474dbd091171781f962df330095ad8f7b4e801f9b803f"
+
+[[file.unpack]]
+name = "ggml-cpu-sse42.dll"
+size = 1013760
+sha256 = "09318d515854510c3d00a0a2abe7db6da15f24d46b5c8c69f2b208b674354bba"
+
+[[file.unpack]]
+name = "ggml-cpu-x64.dll"
+size = 1001472
+sha256 = "7cd1205366251c3236a62510f14bf3e3d93269f4491b14eab1474efc16cf8e87"
+
+[[file.unpack]]
+name = "ggml-cpu-zen4.dll"
+size = 1770496
+sha256 = "d018141397e7fd1b053d2777c0089fe15d903b03ef5b20ac08531ae35def55e7"
+
+[[file.unpack]]
+name = "LICENSE-LLVM-OpenMP"
+size = 19741
+sha256 = "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4"

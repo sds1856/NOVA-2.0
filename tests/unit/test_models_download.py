@@ -141,9 +141,13 @@ class TestCatalogueEntries:
         with pytest.raises(CatalogueError):
             parse_catalogue(one + one)
 
-    def test_the_shipped_catalogue_lists_only_the_verified_m8_5_models(self) -> None:
+    def test_the_shipped_catalogue_lists_only_the_verified_m8_5_files(self) -> None:
         catalogue = load_catalogue()
-        assert sorted(catalogue) == ["qwen3-1.7b-q8", "qwen3-4b-q4km"]
+        assert sorted(catalogue) == [
+            "llama-server-b13505-win-x64",
+            "qwen3-1.7b-q8",
+            "qwen3-4b-q4km",
+        ]
         expected = {
             "qwen3-4b-q4km": (
                 "Qwen3-4B-Q4_K_M.gguf",
@@ -165,8 +169,36 @@ class TestCatalogueEntries:
             assert entry.url.startswith(f"https://huggingface.co/Qwen/{entry.url.split('/')[4]}/")
             assert f"/resolve/{entry.revision}/{name}" in entry.url  # pinned, never "main"
             assert len(entry.revision) == 40
-        # no llama-server binary until its real SHA-256 has been verified
-        assert all(e.kind != "binary" for e in catalogue.values())
+
+    def test_the_shipped_llama_server_is_the_pinned_b13505_release(self) -> None:
+        entry = load_catalogue()["llama-server-b13505-win-x64"]
+        assert entry.kind == "binary"
+        assert entry.revision == "b13505"
+        assert entry.size == 27716356
+        assert entry.sha256 == "266620a727333f72a1c3bc9426bcaf364fbdcfe7bf1446e99459b0c33d13565b"
+        assert entry.url == (
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13505/"
+            "llama-b13505-bin-win-cpu-x64.zip"
+        )
+        assert entry.hosts == {"github.com", "release-assets.githubusercontent.com"}
+        names = {m.name for m in entry.unpack}
+        needed = {
+            "llama-server.exe",
+            "llama-server-impl.dll",
+            "llama-common.dll",
+            "llama.dll",
+            "mtmd.dll",
+            "ggml.dll",
+            "ggml-base.dll",
+            "libomp.dll",
+            "LICENSE-LLVM-OpenMP",
+        }
+        cpu = {n for n in names if n.startswith("ggml-cpu-") and n.endswith(".dll")}
+        assert names == needed | cpu
+        assert len(cpu) == 14
+        assert "ggml-rpc.dll" not in names  # llama.cpp's network backend
+        assert "llama-connect.exe" not in names  # its peer-to-peer tunnel
+        assert all(m.path == "" for m in entry.unpack)  # all at the zip's top level
 
     def test_an_unknown_schema_is_refused(self) -> None:
         with pytest.raises(CatalogueError, match="schema"):
