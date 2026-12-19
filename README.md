@@ -260,6 +260,15 @@ src/nova/
       presets.py      Groq, Gemini, OpenRouter: address, default model, free-only rules, privacy
   platform/         local AI support (M8; never imports secrets, the AI layer or the UI)
     resources.py      inference slots and memory/CPU pressure; reads only while a worker runs
+    processes.py      Process Supervisor: the only place that starts programs; pinned hashes,
+                      allow-listed options, minimal environment, restarts, heartbeat
+    jobobject.py      Windows Job Objects: memory and CPU caps, kill when NOVA exits
+    netguard.py       worker network layers (ADR-0011): in-worker guard, connection
+                      monitor, Standard/Hardened mode texts, firewall state check
+    elevation.py      Hardened mode: one UAC prompt, after consent, to add firewall rules
+    models.py         Model Manager: reviewed catalogue, per-download consent, resume,
+                      SHA-256 check before a file is used
+    catalogue.toml    reviewed model and worker files (empty until M8.5)
   modules/          features (chat; later voice, memory, vision, PC control)
     builtin.py        the explicit list of built-in modules (no plugins)
   runtime/          Qt-free bridge between core and window:
