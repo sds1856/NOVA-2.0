@@ -92,7 +92,18 @@ class Handler(BaseHTTPRequestHandler):
         for part in ("Local ", f"reply to {count} message(s) from {ALIAS}"):
             event = {"choices": [{"delta": {"content": part}}]}
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
-        done: dict[str, object] = {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+        prompt_n = sum(len(str(m.get("content", "")).encode()) for m in body.get("messages", []))
+        done: dict[str, object] = {
+            "choices": [{"delta": {}, "finish_reason": "stop"}],
+            "timings": {
+                "prompt_n": prompt_n,
+                "prompt_ms": 5.0,
+                "prompt_per_second": prompt_n / 0.005,
+                "predicted_n": 2,
+                "predicted_ms": 10.0,
+                "predicted_per_second": 200.0,
+            },
+        }
         self.wfile.write(f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode())
 
 

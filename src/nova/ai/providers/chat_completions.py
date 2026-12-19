@@ -35,7 +35,7 @@ import math
 import re
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any, Protocol, cast
@@ -647,3 +647,102 @@ async def local_health(
     except httpx.HTTPError:
         return None
     return resp.status_code
+
+
+@dataclass(frozen=True, slots=True)
+class MeasuredReply:
+    """One local generation with its timings (for the benchmark only)."""
+
+    text: str = field(repr=False)
+    first_token_s: float | None
+    total_s: float
+    timings: Mapping[str, float]
+
+
+def _local_client(
+    port: int, key: RevealableKey, timeout_s: float, backend: httpcore.AsyncNetworkBackend | None
+) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url=local_url(port),
+        timeout=httpx.Timeout(timeout_s, connect=5.0),
+        transport=PeerCheckedTransport(port, backend),
+        headers={
+            "User-Agent": USER_AGENT,
+            "Authorization": f"Bearer {key.reveal_for_request()}",
+        },
+        follow_redirects=False,
+        trust_env=False,
+    )
+
+
+async def local_measured_chat(
+    port: int,
+    key: RevealableKey,
+    messages: Sequence[ChatMessage],
+    *,
+    max_tokens: int,
+    seed: int,
+    timeout_s: float = 600.0,
+    clock: Callable[[], float] = time.perf_counter,
+    network_backend: httpcore.AsyncNetworkBackend | None = None,
+) -> MeasuredReply:
+    """A deterministic local generation (temperature 0, fixed seed, no prompt cache),
+    timed from the request to the first text and to the end, with llama-server's own
+    ``timings`` from the last event. Raises ``httpx.HTTPError`` or ``ValueError``."""
+    body: dict[str, Any] = {
+        "messages": [{"role": m.role.value, "content": m.content} for m in messages],
+        "stream": True,
+        "temperature": 0,
+        "seed": seed,
+        "max_tokens": max_tokens,
+        "cache_prompt": False,  # every repetition processes the whole prompt
+    }
+    parts: list[str] = []
+    timings: dict[str, float] = {}
+    first: float | None = None
+    began = clock()
+    async with (
+        _local_client(port, key, timeout_s, network_backend) as client,
+        client.stream("POST", f"{LOCAL_API_ROOT}/chat/completions", json=body) as resp,
+    ):
+        if resp.status_code != 200:
+            raise ValueError(f"the local server answered HTTP {resp.status_code}")
+        async for line in resp.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            event = _json(data)
+            if event is None:
+                raise ValueError("the local server sent an unreadable event")
+            raw: object = event.get("timings")
+            if isinstance(raw, dict):
+                for name, value in cast(dict[str, object], raw).items():
+                    if isinstance(value, int | float) and not isinstance(value, bool):
+                        timings[name] = float(value)
+            choice = _first_choice(event)
+            text = _delta_text(choice) if choice is not None else ""
+            if text:
+                if first is None:
+                    first = clock() - began
+                parts.append(text)
+    return MeasuredReply("".join(parts), first, clock() - began, timings)
+
+
+async def local_token_count(
+    port: int,
+    key: RevealableKey,
+    text: str,
+    *,
+    timeout_s: float = 30.0,
+    network_backend: httpcore.AsyncNetworkBackend | None = None,
+) -> int:
+    """How many tokens the loaded model makes of ``text`` (llama-server ``/tokenize``)."""
+    async with _local_client(port, key, timeout_s, network_backend) as client:
+        resp = await client.post("/tokenize", json={"content": text})
+    payload = _json(resp.text) if resp.status_code == 200 else None
+    tokens: object = payload.get("tokens") if payload is not None else None
+    if not isinstance(tokens, list):
+        raise ValueError(f"the local server could not count tokens (HTTP {resp.status_code})")
+    return len(cast(list[object], tokens))

@@ -26,6 +26,18 @@ jobs:
         run: uv run ruff format --check .
       - name: Type check
         run: uv run pyright
+      # Parsing only (the benchmark needs downloaded models, so it is not run in CI).
+      - name: PowerShell scripts parse in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $failed = $false
+          foreach ($file in Get-ChildItem scripts\*.ps1) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) { $failed = $true; $errors | ForEach-Object { Write-Host "$($file.Name): $_" } }
+            else { Write-Host "$($file.Name): parses" }
+          }
+          if ($failed) { exit 1 }
       # Each pytest run keeps its temporary folders (every test's NOVA_HOME, with its
       # logs) under runner.temp, so a failure can be diagnosed from the uploaded logs.
       - name: Tests with coverage

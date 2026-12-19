@@ -26,9 +26,7 @@ def test_readme_has_a_single_current_status() -> None:
 
 # Files the approved M8 plan names before they exist. Only that plan may cite them, and
 # each entry must be removed once the file is created (test below), so the list shrinks.
-PLANNED_IN_M8_PLAN = {
-    "tests/fixtures/bench/short_en.txt",
-}
+PLANNED_IN_M8_PLAN: set[str] = set()  # every path the M8 plan names now exists
 M8_PLAN = REPO / "docs" / "roadmap" / "M8-IMPLEMENTATION-PLAN.md"
 
 

@@ -31,6 +31,7 @@ import threading
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, NoReturn, TextIO
 
 from nova import __version__
@@ -65,6 +66,7 @@ from nova.core.paths import NovaPaths
 from nova.core.redaction import REDACTOR
 from nova.core.secret_store import SecretIndex, SecretStore, open_secret_store
 from nova.core.storage import Storage
+from nova.local_cli import BenchOptions, benchmark_local, benchmark_report, download_model
 from nova.modules.builtin import BUILTIN_MODULES
 from nova.platform.models import load_catalogue
 from nova.platform.netguard import standard_status
@@ -645,6 +647,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="send one message and print the reply (exit code 0 = answered); "
         "commands such as /help are answered without AI",
     )
+    mode.add_argument(
+        "--download-model",
+        metavar="ID",
+        help="download one file from NOVA's reviewed catalogue for local AI, after you "
+        "approve it by typing yes (never unattended)",
+    )
+    mode.add_argument(
+        "--benchmark-local",
+        metavar="MODEL_ID",
+        help="one local AI benchmark run (only with NOVA_HOME set to a folder named "
+        "bench-m8; see scripts/bench-m8.ps1)",
+    )
+    mode.add_argument(
+        "--benchmark-report",
+        metavar="FOLDER",
+        help="write bench-m8-report.md from the benchmark records in FOLDER",
+    )
+    bench = parser.add_argument_group("benchmark options")
+    bench.add_argument("--bench-phase", choices=("cold", "warm"), default="warm")
+    bench.add_argument("--bench-threads", type=int, default=4)
+    bench.add_argument("--bench-ctx", type=int, default=4096)
+    bench.add_argument("--bench-reps", type=int, default=5)
+    bench.add_argument("--bench-prompts", type=Path, default=Path("tests/fixtures/bench"))
+    bench.add_argument("--bench-out", type=Path, help="JSON file the records are added to")
     return parser
 
 
@@ -1256,4 +1282,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         return check_provider(args.test_provider)
     if args.ask is not None:
         return ask(args.ask)
+    if args.download_model:
+        return _local_ai_command(lambda s: download_model(s, args.download_model, out=sys.stdout))
+    if args.benchmark_local:
+        if args.bench_out is None:
+            print("--bench-out is needed: the JSON file the records are added to")
+            return EXIT_DEGRADED
+        options = BenchOptions(
+            args.benchmark_local,
+            args.bench_phase,
+            args.bench_threads,
+            args.bench_ctx,
+            args.bench_reps,
+            args.bench_prompts,
+            args.bench_out,
+        )
+        return _local_ai_command(
+            lambda s: benchmark_local(s, options, environ=os.environ, out=sys.stdout)
+        )
+    if args.benchmark_report:
+        return benchmark_report(Path(args.benchmark_report), out=sys.stdout)
     return run(diagnose=args.diagnose)
+
+
+def _local_ai_command(action: Callable[[CoreServices], int]) -> int:
+    return _ai_command(None, open_secret_store, action)
