@@ -1088,3 +1088,144 @@ def test_psutil_is_the_only_new_runtime_dependency_of_m8() -> None:
         "pyside6-essentials",
         "tzdata",
     ]
+
+
+# ============================================================================ M8.4 processes
+
+PROCESSES = PLATFORM / "processes.py"
+JOBOBJECT = PLATFORM / "jobobject.py"
+ELEVATION = PLATFORM / "elevation.py"
+UI_WINDOWS = SRC / "ui" / "platform" / "windows.py"
+SUBPROCESS_ALLOWED = (PROCESSES,)
+CTYPES_ALLOWED = (UI_WINDOWS, JOBOBJECT, ELEVATION)
+# Ways to start a program. Only the Process Supervisor may use them; the elevated
+# firewall helper (L4, ADR-0011) is started by ShellExecuteEx in elevation.py, after
+# consent in NOVA and a UAC prompt, and nowhere else.
+PROCESS_START_NAMES = frozenset(
+    {
+        "Popen",
+        "create_subprocess_exec",
+        "create_subprocess_shell",
+        "system",
+        "popen",
+        "startfile",
+        "posix_spawn",
+        "posix_spawnp",
+        "spawnl",
+        "spawnle",
+        "spawnlp",
+        "spawnv",
+        "spawnve",
+        "spawnvp",
+        "execl",
+        "execle",
+        "execlp",
+        "execv",
+        "execve",
+        "execvp",
+        "execvpe",
+        "fork",
+        "check_output",
+        "check_call",
+        "getoutput",
+        "getstatusoutput",
+    }
+)
+SHELL_EXECUTE = re.compile(r"ShellExecute|CreateProcess|WinExec")
+
+
+def find_process_starts(source: str) -> list[str]:
+    findings: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        name: str | None = None
+        if isinstance(node, ast.Attribute):
+            if node.attr in PROCESS_START_NAMES or (
+                node.attr in {"run", "call"}
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "subprocess"
+            ):
+                name = node.attr
+        elif isinstance(node, ast.alias) and node.name in PROCESS_START_NAMES:
+            name = node.name
+        elif (
+            isinstance(node, ast.keyword)
+            and node.arg == "shell"
+            and not (isinstance(node.value, ast.Constant) and node.value.value is False)
+        ):
+            name = "shell=True"
+        if name is not None:
+            findings.append(f"line {getattr(node, 'lineno', 0)}: {name}")
+    findings += [
+        f"line {n}: {m.group(0)}"
+        for n, text in enumerate(source.splitlines(), 1)
+        for m in [SHELL_EXECUTE.search(text)]
+        if m is not None
+    ]
+    return findings
+
+
+def test_only_the_process_supervisor_imports_subprocess() -> None:
+    offenders = [
+        str(path.relative_to(SRC))
+        for path in python_files(SRC)
+        if path not in SUBPROCESS_ALLOWED
+        and any(_starts(m, ("subprocess",)) for m in imported_modules(path))
+    ]
+    assert not offenders, offenders
+
+
+def test_ctypes_only_in_its_three_places() -> None:
+    offenders = [
+        str(path.relative_to(SRC))
+        for path in python_files(SRC)
+        if path not in CTYPES_ALLOWED
+        and any(_starts(m, ("ctypes",)) for m in imported_modules(path))
+    ]
+    assert not offenders, offenders
+
+
+def test_processes_are_started_only_by_the_supervisor() -> None:
+    offenders: list[str] = []
+    for path in python_files(SRC):
+        findings = find_process_starts(path.read_text(encoding="utf-8"))
+        if path == PROCESSES:
+            findings = [f for f in findings if f.endswith(": Popen")]
+            findings = [] if findings else ["Popen missing from the supervisor"]
+        elif path == ELEVATION:
+            findings = [f for f in findings if not f.endswith(("ShellExecute",))]
+        offenders += [f"{path.relative_to(SRC)} {f}" for f in findings]
+    assert not offenders, offenders
+
+
+def test_no_shell_true_anywhere() -> None:
+    offenders = [
+        f"{path.relative_to(SRC)} {finding}"
+        for path in python_files(SRC)
+        for finding in find_process_starts(path.read_text(encoding="utf-8"))
+        if finding.endswith("shell=True")
+    ]
+    assert not offenders, offenders
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import subprocess\nsubprocess.run(['x'])",
+        "from subprocess import Popen",
+        "import os\nos.system('dir')",
+        "import os\nos.startfile(path)",
+        "import os\nos.popen('x')",
+        "import asyncio\nasyncio.create_subprocess_exec('x')",
+        "import os\nos.execv('/bin/x', [])",
+        "f(['x'], shell=True)",
+        "f(['x'], shell=flag)",
+        "shell32.ShellExecuteExW(byref(info))",
+        "kernel32.CreateProcessW(None)",
+    ],
+)
+def test_process_start_detector_flags(snippet: str) -> None:
+    assert find_process_starts(snippet)
+
+
+def test_process_start_detector_allows_ordinary_code() -> None:
+    assert not find_process_starts("run(task)\nloop.call_soon(f)\nf(shell=False)\nos.getpid()")
