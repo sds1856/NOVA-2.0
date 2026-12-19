@@ -33,6 +33,7 @@ worker (ADR-0011).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import hmac
@@ -44,7 +45,8 @@ import shutil
 import stat
 import tomllib
 import uuid
-from collections.abc import Callable, Mapping
+import zipfile
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -120,6 +122,24 @@ def _check_url(url: str, hosts: frozenset[str]) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class ArchiveMember:
+    """One file NOVA takes out of a downloaded zip: found by ``path`` inside the
+    archive, written flat as ``name``, and kept only with exactly this size and hash."""
+
+    name: str
+    size: int
+    sha256: str
+    path: str = ""  # the member's path inside the zip; "" means the same as name
+
+    @property
+    def archive_path(self) -> str:
+        return self.path or self.name
+
+
+MAX_MEMBERS = 64
+
+
+@dataclass(frozen=True, slots=True)
 class CatalogueEntry:
     id: str
     kind: str
@@ -136,6 +156,7 @@ class CatalogueEntry:
     url: str
     hosts: frozenset[str]
     restrictions: str = ""
+    unpack: tuple[ArchiveMember, ...] = ()
 
     @property
     def host(self) -> str:
@@ -202,7 +223,45 @@ def parse_entry(data: Mapping[str, Any]) -> CatalogueEntry:
         url=_check_url(_text(data, "url"), hosts),
         hosts=hosts,
         restrictions=_text(data, "restrictions", required=False),
+        unpack=_parse_unpack(data.get("unpack", []), kind, check_file_name(_text(data, "name"))),
     )
+
+
+_ZIP_SEGMENT = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _parse_unpack(raw: object, kind: str, name: str) -> tuple[ArchiveMember, ...]:
+    if raw == []:
+        return ()
+    if kind != "binary" or not name.lower().endswith(".zip"):
+        raise CatalogueError("Only a binary .zip entry can list files to unpack")
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_MEMBERS:  # pyright: ignore[reportUnknownArgumentType]
+        raise CatalogueError(f"'unpack' must list 1-{MAX_MEMBERS} files")
+    members: list[ArchiveMember] = []
+    for item in raw:  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(item, dict):
+            raise CatalogueError("Each file to unpack must be a table")
+        fields: dict[str, Any] = item  # pyright: ignore[reportUnknownVariableType]
+        unknown = sorted(set(fields) - {"name", "size", "sha256", "path"})
+        if unknown:
+            raise CatalogueError(f"Unknown unpack fields: {', '.join(unknown)}")
+        size = fields.get("size")
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            raise CatalogueError("An unpacked file needs a positive size")
+        sha = _text(fields, "sha256")
+        if not _SHA256.fullmatch(sha):
+            raise CatalogueError("An unpacked file's SHA-256 must be 64 lowercase hex digits")
+        path = _text(fields, "path", required=False)
+        if path and not all(
+            _ZIP_SEGMENT.fullmatch(p) and p not in (".", "..") for p in path.split("/")
+        ):
+            raise CatalogueError("An archive path must be plain names joined by '/'")
+        members.append(ArchiveMember(check_file_name(_text(fields, "name")), size, sha, path))
+    names = [m.name.lower() for m in members]
+    paths = [m.archive_path for m in members]
+    if len(set(names)) != len(names) or len(set(paths)) != len(paths):
+        raise CatalogueError("An archive lists the same file twice")
+    return tuple(members)
 
 
 def parse_catalogue(text: str) -> dict[str, CatalogueEntry]:
@@ -376,6 +435,33 @@ class ModelManager:
             raise DownloadError("A download would leave the models folder")
         return path
 
+    def unpack_folder(self, entry: CatalogueEntry) -> Path:
+        """Where an archive's pinned files go: ``models/<kind>/<entry id>/``."""
+        folder = self._folder / entry.kind / entry.id
+        if Path(os.path.abspath(folder)).parent != Path(os.path.abspath(self._folder / entry.kind)):
+            raise DownloadError("An unpack folder would leave the models folder")
+        return folder
+
+    def unpacked_files(self, entry_id: str) -> tuple[tuple[Path, str], ...]:
+        """The installed files of an archive entry as ``(path, sha256)`` pins.
+
+        Each must be a plain file (no link) under a safe folder; the hashes themselves are
+        checked by the Process Supervisor right before a worker starts (S16)."""
+        entry = self.entry(entry_id)
+        if not entry.unpack:
+            raise DownloadError("This catalogue entry is not an archive")
+        if not any(i.entry.id == entry.id for i in self.installed()):
+            raise DownloadError("This file is not installed")
+        folder = self.unpack_folder(entry)
+        check_folder_chain(folder, self._home)
+        pins: list[tuple[Path, str]] = []
+        for member in entry.unpack:
+            path = folder / member.name
+            if not path.exists() or not _regular_or_absent(path):
+                raise DownloadError("An unpacked file is missing or is not a plain file")
+            pins.append((path, member.sha256))
+        return tuple(pins)
+
     def preview(self, entry_id: str) -> DownloadPreview:
         entry = self.entry(entry_id)
         free = shutil.disk_usage(self._existing_ancestor(self._folder)).free
@@ -470,6 +556,18 @@ class ModelManager:
             raise DownloadError(
                 "The file could not be written; nothing was installed", detail="io_error"
             ) from exc
+        if entry.unpack:
+            try:
+                await asyncio.to_thread(self._unpack, entry, dest)
+            except DownloadError as exc:
+                self._record("download.failed", entry.id, "approved", exc.detail or "unpack")
+                raise
+            except (OSError, zipfile.BadZipFile) as exc:
+                self._record("download.failed", entry.id, "approved", "unpack_error")
+                raise DownloadError(
+                    "The downloaded archive could not be unpacked; nothing was installed",
+                    detail="unpack_error",
+                ) from exc
         self._storage.record_model(entry.id, entry.kind, entry.name, entry.sha256, self._clock())
         self._record("download.done", entry.id, "approved", "installed")
         logger.info("Installed %s (%d bytes, SHA-256 verified)", entry.name, entry.size)
@@ -641,6 +739,83 @@ class ModelManager:
         temporary = record.with_name(record.name + ".tmp")
         temporary.write_text(json.dumps(data), encoding="utf-8")
         os.replace(temporary, record)
+
+    # ------------------------------------------------------------------ unpacking
+
+    def _unpack(self, entry: CatalogueEntry, archive: Path) -> None:
+        """Write each pinned member of a verified zip, and nothing else (blocking)."""
+        folder = self.unpack_folder(entry)
+        try:
+            _ensure_folder(folder, self._home)
+        except DownloadError as exc:
+            raise DownloadError(exc.message, detail="reparse_point") from exc
+        written: list[Path] = []
+        try:
+            with zipfile.ZipFile(archive) as zipped:
+                by_path: dict[str, list[zipfile.ZipInfo]] = {}
+                for info in zipped.infolist():
+                    by_path.setdefault(info.filename, []).append(info)
+                for member in entry.unpack:
+                    written.append(self._unpack_member(zipped, by_path, member, folder))
+        except BaseException:
+            self._discard(*written)
+            raise
+
+    def _unpack_member(
+        self,
+        zipped: zipfile.ZipFile,
+        by_path: Mapping[str, Sequence[zipfile.ZipInfo]],
+        member: ArchiveMember,
+        folder: Path,
+    ) -> Path:
+        found = by_path.get(member.archive_path, [])
+        if len(found) != 1:
+            raise DownloadError(
+                "The archive does not hold exactly one copy of a pinned file",
+                detail="unpack_member_missing",
+            )
+        info = found[0]
+        file_type = (info.external_attr >> 16) & 0o170000
+        if info.is_dir() or file_type not in (0, stat.S_IFREG) or info.flag_bits & 0x1:
+            raise DownloadError(
+                "A pinned file in the archive is a link, a folder or encrypted",
+                detail="unpack_not_a_file",
+            )
+        if info.file_size != member.size:
+            raise DownloadError(
+                "A pinned file in the archive has the wrong size", detail="unpack_size"
+            )
+        target = folder / member.name
+        if not _regular_or_absent(target):
+            raise DownloadError(
+                "Something other than a plain file is where an unpacked file would go",
+                detail="unpack_link",
+            )
+        temporary = folder / f".{member.name}.unpacking"
+        self._discard(temporary)
+        digest = hashlib.sha256()
+        count = 0
+        try:
+            with zipped.open(info) as source, temporary.open("xb") as out:
+                while chunk := source.read(CHUNK_BYTES):
+                    count += len(chunk)
+                    if count > member.size:
+                        raise DownloadError(
+                            "A pinned file in the archive is larger than it claims",
+                            detail="unpack_size",
+                        )
+                    digest.update(chunk)
+                    out.write(chunk)
+            if count != member.size or not hmac.compare_digest(digest.hexdigest(), member.sha256):
+                raise DownloadError(
+                    "A file in the archive does not match its pinned SHA-256",
+                    detail="unpack_hash",
+                )
+            os.replace(temporary, target)
+        except BaseException:
+            self._discard(temporary)
+            raise
+        return target
 
     @staticmethod
     def _discard(*paths: Path) -> None:

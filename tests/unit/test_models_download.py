@@ -541,3 +541,217 @@ class TestPathSafety:
         forged = dataclasses.replace(ENTRY, name="../../escape.gguf")  # skips the parser
         with pytest.raises(CatalogueError):
             setup.manager.destination(forged)
+
+
+# ---------------------------------------------------------------------------- archives (M8.5)
+
+ZIP_URL = "https://models.example/files/llama-test-bin.zip"
+SERVER_EXE = b"MZ fake llama-server" * 1000
+GGML_DLL = b"MZ fake ggml" * 700
+
+
+def make_zip(*members: tuple[str, bytes], attrs: dict[str, int] | None = None) -> bytes:
+    import io
+    import warnings
+    import zipfile
+
+    buffer = io.BytesIO()
+    with (
+        warnings.catch_warnings(),
+        zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive,
+    ):
+        warnings.simplefilter("ignore")  # duplicate names are made on purpose
+        for name, content in members:
+            info = zipfile.ZipInfo(name)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            if attrs and name in attrs:
+                info.external_attr = attrs[name] << 16
+            archive.writestr(info, content)
+    return buffer.getvalue()
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def pinned(name: str, content: bytes, path: str = "") -> dict[str, Any]:
+    member: dict[str, Any] = {"name": name, "size": len(content), "sha256": sha(content)}
+    if path:
+        member["path"] = path
+    return member
+
+
+STANDARD_UNPACK = [pinned("llama-server.exe", SERVER_EXE), pinned("ggml.dll", GGML_DLL)]
+
+
+def zip_entry_fields(archive: bytes, unpack: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return entry_fields(
+        id="llama-test-bin",
+        kind="binary",
+        name="llama-test-bin.zip",
+        size=len(archive),
+        sha256=sha(archive),
+        ram_mb=0,
+        url=ZIP_URL,
+        licence="MIT",
+        unpack=STANDARD_UNPACK if unpack is None else unpack,
+    )
+
+
+def use_archive(setup: Setup, archive: bytes, unpack: list[dict[str, Any]] | None = None) -> Any:
+    entry = parse_entry(zip_entry_fields(archive, unpack))
+    setup.server.files[ZIP_URL] = archive
+    setup.manager._catalogue = {entry.id: entry}  # type: ignore[attr-defined]
+    return entry
+
+
+GOOD_ZIP = make_zip(
+    ("llama-server.exe", SERVER_EXE),
+    ("ggml.dll", GGML_DLL),
+    ("README.md", b"not pinned, never unpacked"),
+    ("../escape.exe", b"never written"),
+)
+
+
+class TestArchives:
+    async def test_only_pinned_members_are_unpacked(self, setup: Setup) -> None:
+        entry = use_archive(setup, GOOD_ZIP)
+        await setup.manager.download(entry.id)
+        folder = setup.home / "models" / "binary" / "llama-test-bin"
+        assert sorted(p.name for p in folder.iterdir()) == ["ggml.dll", "llama-server.exe"]
+        assert (folder / "llama-server.exe").read_bytes() == SERVER_EXE
+        assert not (setup.home / "models" / "binary" / "escape.exe").exists()
+        assert not (setup.home / "models" / "escape.exe").exists()
+        pins = setup.manager.unpacked_files(entry.id)
+        assert pins == (
+            (folder / "llama-server.exe", sha(SERVER_EXE)),
+            (folder / "ggml.dll", sha(GGML_DLL)),
+        )
+        assert ("download.done", "installed") in setup.outcomes()
+
+    async def test_a_member_inside_a_folder_is_written_flat(self, setup: Setup) -> None:
+        archive = make_zip(("bin/llama-server.exe", SERVER_EXE))
+        unpack = [pinned("llama-server.exe", SERVER_EXE, path="bin/llama-server.exe")]
+        entry = use_archive(setup, archive, unpack)
+        await setup.manager.download(entry.id)
+        folder = setup.home / "models" / "binary" / "llama-test-bin"
+        assert [p.name for p in folder.iterdir()] == ["llama-server.exe"]
+
+    @pytest.mark.parametrize(
+        ("archive", "unpack", "detail"),
+        [
+            (  # a pinned member stored as a symbolic link
+                make_zip(
+                    ("llama-server.exe", SERVER_EXE),
+                    ("ggml.dll", GGML_DLL),
+                    attrs={"ggml.dll": 0o120777},
+                ),
+                None,
+                "unpack_not_a_file",
+            ),
+            (  # the catalogue's hash for a member does not match
+                GOOD_ZIP,
+                [
+                    pinned("llama-server.exe", SERVER_EXE),
+                    {**pinned("ggml.dll", GGML_DLL), "sha256": "0" * 64},
+                ],
+                "unpack_hash",
+            ),
+            (make_zip(("llama-server.exe", SERVER_EXE)), None, "unpack_member_missing"),
+            (  # two copies of a pinned name: which one is meant is unclear
+                make_zip(
+                    ("llama-server.exe", SERVER_EXE),
+                    ("ggml.dll", GGML_DLL),
+                    ("ggml.dll", b"evil twin"),
+                ),
+                None,
+                "unpack_member_missing",
+            ),
+            (  # the zip's recorded size differs from the pin
+                GOOD_ZIP,
+                [
+                    pinned("llama-server.exe", SERVER_EXE),
+                    {**pinned("ggml.dll", GGML_DLL), "size": len(GGML_DLL) + 1},
+                ],
+                "unpack_size",
+            ),
+        ],
+    )
+    async def test_a_bad_archive_installs_nothing(
+        self,
+        setup: Setup,
+        archive: bytes,
+        unpack: list[dict[str, Any]] | None,
+        detail: str,
+    ) -> None:
+        import warnings
+
+        entry = use_archive(setup, archive, unpack)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # zipfile warns about the duplicate name
+            with pytest.raises(DownloadError) as caught:
+                await setup.manager.download(entry.id)
+        assert caught.value.detail == detail
+        folder = setup.home / "models" / "binary" / "llama-test-bin"
+        assert not folder.exists() or list(folder.iterdir()) == []  # earlier members removed
+        assert setup.storage.model_rows() == []
+        assert ("download.failed", detail) in setup.outcomes()
+
+    async def test_a_linked_unpack_folder_is_refused(self, setup: Setup, tmp_path: Path) -> None:
+        entry = use_archive(setup, GOOD_ZIP)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (setup.home / "models" / "binary").mkdir(parents=True)
+        _symlink(setup.home / "models" / "binary" / "llama-test-bin", elsewhere, directory=True)
+        with pytest.raises(DownloadError) as caught:
+            await setup.manager.download(entry.id)
+        assert caught.value.detail == "reparse_point"
+        assert list(elsewhere.iterdir()) == []
+
+    async def test_unpacked_files_are_rechecked(self, setup: Setup, tmp_path: Path) -> None:
+        entry = use_archive(setup, GOOD_ZIP)
+        with pytest.raises(DownloadError, match="not installed"):
+            setup.manager.unpacked_files(entry.id)
+        await setup.manager.download(entry.id)
+        target = setup.home / "models" / "binary" / "llama-test-bin" / "ggml.dll"
+        target.unlink()
+        other = tmp_path / "other.dll"
+        other.write_bytes(GGML_DLL)
+        _symlink(target, other)
+        with pytest.raises(DownloadError, match="not a plain file"):
+            setup.manager.unpacked_files(entry.id)
+
+    def test_unpacked_files_needs_an_archive_entry(self, setup: Setup) -> None:
+        with pytest.raises(DownloadError, match="not an archive"):
+            setup.manager.unpacked_files(ENTRY.id)
+
+
+class TestArchiveCatalogueRules:
+    def test_a_valid_archive_entry(self) -> None:
+        entry = parse_entry(zip_entry_fields(GOOD_ZIP))
+        assert [m.name for m in entry.unpack] == ["llama-server.exe", "ggml.dll"]
+        assert parse_entry(entry_fields()).unpack == ()
+
+    @pytest.mark.parametrize(
+        ("overrides", "message"),
+        [
+            ({"kind": "llm"}, "Only a binary .zip entry"),
+            ({"name": "llama-test-bin.exe"}, "Only a binary .zip entry"),
+            ({"unpack": [{**pinned("a.exe", b"x"), "mode": "755"}]}, "Unknown unpack fields"),
+            ({"unpack": [pinned("../a.exe", b"x")]}, "file name"),
+            ({"unpack": [pinned("a.exe", b"x", path="../a.exe")]}, "archive path"),
+            ({"unpack": [pinned("a.exe", b"x", path="bin/../a.exe")]}, "archive path"),
+            ({"unpack": [pinned("a.exe", b"x", path="/abs/a.exe")]}, "archive path"),
+            ({"unpack": [pinned("a.exe", b"x", path="C:/a.exe")]}, "archive path"),
+            ({"unpack": [pinned("a.exe", b"x", path="bin\\a.exe")]}, "archive path"),
+            ({"unpack": [pinned("a.exe", b"x"), pinned("A.EXE", b"y")]}, "same file twice"),
+            ({"unpack": [{**pinned("a.exe", b"x"), "size": 0}]}, "positive size"),
+            ({"unpack": [{**pinned("a.exe", b"x"), "sha256": "ABC"}]}, "SHA-256"),
+            ({"unpack": [pinned(f"f{i}.dll", b"x") for i in range(65)]}, "1-64 files"),
+            ({"unpack": "llama-server.exe"}, "1-64 files"),
+        ],
+    )
+    def test_bad_archive_entries_are_refused(self, overrides: dict[str, Any], message: str) -> None:
+        fields = {**zip_entry_fields(GOOD_ZIP), **overrides}
+        with pytest.raises(CatalogueError, match=message):
+            parse_entry(fields)
