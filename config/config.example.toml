@@ -34,6 +34,19 @@ keep_days = 0
 # never be granted here: only in NOVA's window.
 keep_days = 180
 
+[resources]
+# Limits for local AI work. CPU and memory are read only while a local AI worker runs;
+# nothing is sampled when NOVA is idle, and nothing is sent anywhere.
+# Threads a local model may use (capped at the number of CPU cores).
+llm_threads = 4
+# Less free memory than this (MB), or CPU at or above pressure_cpu_percent for several
+# readings in a row, puts NOVA under pressure: optional features pause, and the status
+# panel says why.
+min_free_ram_mb = 2048
+pressure_cpu_percent = 85
+# Requests that may wait while the local model is busy; one more is refused politely.
+max_queued = 4
+
 [connectivity]
 enabled = true
 # Hosts to test with a plain TCP connect ("host" or "host:port", default port 443).

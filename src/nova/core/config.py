@@ -72,6 +72,20 @@ class AuditSettings(_Section):
     keep_days: int = Field(default=180, ge=0, le=3650)
 
 
+class ResourcesSettings(_Section):
+    """``[resources]``: limits for local AI work (the resource governor, M8.3). CPU and
+    memory are read only while a local AI worker runs."""
+
+    # Threads a local model may use; capped at the number of CPU cores.
+    llm_threads: int = Field(default=4, ge=1, le=64)
+    # Less free memory than this puts NOVA under pressure: optional features pause.
+    min_free_ram_mb: int = Field(default=2048, ge=256, le=1_048_576)
+    # CPU use at or above this, for several readings in a row, is also pressure.
+    pressure_cpu_percent: int = Field(default=85, ge=50, le=100)
+    # Requests that may wait for a busy local model; one more is refused politely.
+    max_queued: int = Field(default=4, ge=0, le=32)
+
+
 class ConnectivitySettings(_Section):
     enabled: bool = True
     targets: tuple[str, ...] = ()
@@ -199,6 +213,7 @@ class NovaSettings(_Section):
     storage: StorageSettings = StorageSettings()
     history: HistorySettings = HistorySettings()
     audit: AuditSettings = AuditSettings()
+    resources: ResourcesSettings = ResourcesSettings()
     connectivity: ConnectivitySettings = ConnectivitySettings()
     privacy: PrivacySettings = PrivacySettings()
     kernel: KernelSettings = KernelSettings()
