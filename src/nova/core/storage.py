@@ -661,6 +661,38 @@ class Storage:
                 [(epoch, sig, grant_id) for grant_id, (epoch, sig) in signatures.items()],
             )
 
+    # ------------------------------------------------------------------ models (ADR-0014)
+
+    def record_model(self, model_id: str, kind: str, file: str, sha256: str, at: str) -> None:
+        """Record an installed, verified file (replacing an earlier record of it)."""
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT INTO models (id, kind, file, sha256, installed_at) VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, file = excluded.file,"
+                " sha256 = excluded.sha256, installed_at = excluded.installed_at",
+                (model_id, kind, file, sha256, at),
+            )
+
+    def model_rows(self) -> list[ModelRow]:
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT id, kind, file, sha256, installed_at FROM models ORDER BY id"
+            ).fetchall()
+        return [ModelRow(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+
+    def delete_model(self, model_id: str) -> bool:
+        with self._transaction() as conn:
+            return conn.execute("DELETE FROM models WHERE id = ?", (model_id,)).rowcount > 0
+
+
+@dataclass(frozen=True, slots=True)
+class ModelRow:
+    model_id: str
+    kind: str
+    file: str
+    sha256: str
+    installed_at: str | None
+
 
 @dataclass(frozen=True, slots=True)
 class GrantRow:

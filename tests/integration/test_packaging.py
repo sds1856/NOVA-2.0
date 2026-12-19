@@ -78,12 +78,20 @@ def test_every_asset_file_is_in_the_wheel(wheel: Path) -> None:
     }
 
 
+def test_the_model_catalogue_is_in_the_wheel(wheel: Path) -> None:
+    """NOVA reads it at run time: without it no download could ever be offered."""
+    assert "nova/platform/catalogue.toml" in set(zipfile.ZipFile(wheel).namelist())
+
+
 def test_the_wheel_holds_no_tests_caches_or_local_data(wheel: Path) -> None:
     for name in zipfile.ZipFile(wheel).namelist():
         assert not name.startswith("tests/"), name
         assert "__pycache__" not in name, name
         assert not name.endswith(".pyc"), name
-        assert not name.endswith((".db", ".sqlite", ".log", ".env", ".toml")), name
+        assert not name.endswith((".db", ".sqlite", ".log", ".env")), name
+        # The reviewed download catalogue is the one TOML file NOVA ships (ADR-0014);
+        # a config.toml or any other one would be local data.
+        assert not name.endswith(".toml") or name == "nova/platform/catalogue.toml", name
 
 
 def test_the_wheel_installs_the_nova_command(wheel: Path) -> None:

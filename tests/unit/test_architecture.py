@@ -1258,3 +1258,29 @@ def test_l3_modes_never_claim_zero_network() -> None:
     assert "not a guarantee" in claims
     for phrase in ("zero network", "guaranteed", "cannot connect", "fully isolated"):
         assert phrase not in claims
+
+
+# ============================================================================ M8.4 downloads
+
+NETWORK_LIBS = ("httpx", "socket", "ssl", "http.client", "urllib.request", "urllib3", "requests")
+NETWORK_ALLOWED = (SRC / "ai" / "providers" / "chat_completions.py", PLATFORM / "models.py")
+
+
+def test_network_libraries_only_in_the_cloud_adapter_and_the_model_manager() -> None:
+    """Outbound HTTP lives in two places: the cloud AI adapter (M6) and model downloads
+    (ADR-0014). Workers never download (ADR-0011)."""
+    offenders = [
+        f"{path.relative_to(SRC)}: {name}"
+        for path in python_files(SRC)
+        if path not in NETWORK_ALLOWED
+        for name in imported_modules(path)
+        if _starts(name, NETWORK_LIBS)
+    ]
+    assert not offenders, offenders
+
+
+def test_the_model_manager_never_starts_a_process_or_touches_secrets() -> None:
+    names = imported_modules(PLATFORM / "models.py")
+    forbidden = ("subprocess", "ctypes", "keyring", "nova.core.secret_store", "nova.ai", "nova.ui")
+    assert not [n for n in names if _starts(n, forbidden)]
+    assert not find_process_starts((PLATFORM / "models.py").read_text(encoding="utf-8"))

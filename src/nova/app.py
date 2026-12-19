@@ -66,6 +66,8 @@ from nova.core.redaction import REDACTOR
 from nova.core.secret_store import SecretIndex, SecretStore, open_secret_store
 from nova.core.storage import Storage
 from nova.modules.builtin import BUILTIN_MODULES
+from nova.platform.models import load_catalogue
+from nova.platform.netguard import standard_status
 from nova.platform.resources import PsutilSampler, ResourceGovernor, ResourceStatus
 from nova.runtime.chat_runtime import ChatRuntime, ProviderPlan, ProviderSettings
 from nova.runtime.kernel_thread import KernelThread
@@ -281,6 +283,26 @@ def set_resource_health(health: HealthReport, status: ResourceStatus) -> None:
         ServiceState.DEGRADED if status.pressure else ServiceState.OK,
         status.summary(),
     )
+
+
+def _local_ai_lines() -> list[str]:
+    """Workers, network mode and catalogue (M8.4). No worker runs before M8.5, so the
+    mode is Standard; its limits are stated, never hidden."""
+    try:
+        entries = len(load_catalogue())
+        catalogue = f"{entries} reviewed files" if entries else "empty (files arrive in M8.5)"
+    except NovaError as exc:
+        catalogue = f"INVALID - {exc.message}"
+    status = standard_status()
+    lines = [
+        "",
+        "Local AI workers (M8.4, ADR-0011)",
+        "  workers        none running (none started by default)",
+        f"  network mode   {status.summary()}",
+    ]
+    lines += [f"  limit          {limit}" for limit in status.limits]
+    lines.append(f"  catalogue      {catalogue}; downloads only after your approval")
+    return lines
 
 
 def _tidy_chat_history(storage: Storage, keep_days: int) -> None:
@@ -541,6 +563,7 @@ def render_diagnostics(services: CoreServices, kernel: Kernel | None = None) -> 
         f"{res_settings.min_free_ram_mb} MB free or at {res_settings.pressure_cpu_percent} % CPU",
         f"  queue          up to {res_settings.max_queued} waiting requests per slot",
     ]
+    lines += _local_ai_lines()
     lines += [
         "",
         "Connectivity",

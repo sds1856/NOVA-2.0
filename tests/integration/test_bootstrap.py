@@ -323,6 +323,12 @@ class TestResourcesAtStartup:
         assert "Resources (M8.3)" in report
         assert "pressure below 2048 MB free or at 85 % CPU" in report
         assert "up to 4 waiting requests per slot" in report
+        assert "Local AI workers (M8.4, ADR-0011)" in report
+        assert "workers        none running" in report
+        assert "This is detection, not a guarantee." in report
+        assert "Sampling gap" in report
+        assert "DNS gap" in report
+        assert "catalogue      empty (files arrive in M8.5)" in report
 
     def test_limits_come_from_config(
         self, nova_home: Path, monkeypatch: pytest.MonkeyPatch

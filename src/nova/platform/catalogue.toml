@@ -1,0 +1,31 @@
+# NOVA's reviewed catalogue of downloadable files (ADR-0014, ADR-0012).
+#
+# NOVA never downloads a file that is not listed here. Every entry is one exact file:
+# its revision, its licence checked for that revision, its size, its SHA-256 and the
+# https hosts it may come from (redirect targets included). Changing this file is a
+# reviewed code change.
+#
+# Empty in M8.4 on purpose: the llama-server binary and the models are added in M8.5,
+# each only after its licence and hash have been verified for that exact file.
+#
+# Entry format:
+#
+# [[file]]
+# id = "example-model-q4"            # lowercase letters, digits, "-" and "."
+# kind = "llm"                       # llm or binary (later: stt, tts, ocr, embed, vad, wake)
+# name = "example-model-Q4_K_M.gguf" # the file name on disk: [A-Za-z0-9._-]+ only
+# revision = "abc1234"               # the upstream revision or release tag
+# licence = "Apache-2.0"
+# licence_url = "https://..."
+# verified = "2026-12-19"            # when the licence was checked, and by whom
+# verified_by = "owner"
+# size = 1234567890                  # bytes
+# sha256 = "<64 lowercase hex digits>"
+# ram_mb = 4096                      # memory needed to run it (0 for a binary)
+# languages = ["en"]
+# url = "https://host.example/path/file"
+# hosts = ["host.example", "cdn.example"]
+# restrictions = ""                  # anything the licence limits, shown to the user
+
+schema = 1
+file = []
