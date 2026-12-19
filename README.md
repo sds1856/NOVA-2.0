@@ -258,6 +258,8 @@ src/nova/
     providers/        the only code that names AI services (ADR-0008)
       chat_completions.py  one HTTP adapter for every service (streaming, errors, no key = no traffic)
       presets.py      Groq, Gemini, OpenRouter: address, default model, free-only rules, privacy
+  platform/         local AI support (M8; never imports secrets, the AI layer or the UI)
+    resources.py      inference slots and memory/CPU pressure; reads only while a worker runs
   modules/          features (chat; later voice, memory, vision, PC control)
     builtin.py        the explicit list of built-in modules (no plugins)
   runtime/          Qt-free bridge between core and window:
@@ -297,6 +299,7 @@ All free and open source. Licenses are taken from each installed package's metad
 | platformdirs | Windows data folder location | MIT |
 | tzdata | Time zones for free-tier reset times (Windows has none built in) | Apache-2.0 |
 | httpx (+ httpcore, h11, anyio, idna, certifi) | HTTPS requests to the cloud AI services; no vendor SDKs | BSD-3-Clause (h11, anyio: MIT; certifi: MPL-2.0) |
+| psutil | CPU and memory readings for the resource governor, only while a local AI worker runs | BSD-3-Clause |
 | keyring (+ jaraco.classes, jaraco.functools, jaraco.context, more-itertools) | Windows Credential Manager access | MIT |
 | pywin32-ctypes *(Windows only, via keyring)* | Credential Manager API bindings | BSD-3-Clause |
 | SecretStorage, jeepney, cryptography, cffi, pycparser *(Linux only, via keyring; never used by NOVA)* | Linux keyring support | BSD-3 / MIT / Apache-2.0 or BSD-3 / MIT-0 / BSD-3 |

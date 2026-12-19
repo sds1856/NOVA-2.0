@@ -99,7 +99,7 @@ def test_all_services_are_listed_in_order() -> None:
     services = next(s for s in model.sections if s.key == "services")
     assert [r.key for r in services.rows] == [f"service:{name}" for name in ALL_SERVICES]
     assert [r.label for r in services.rows] == [label for _, label in CORE_SERVICES]
-    assert len(services.rows) == 8  # seven core services and the AI layer
+    assert len(services.rows) == 9  # seven core services, the AI layer and resources
 
 
 def test_a_missing_service_is_shown_as_not_reported() -> None:

@@ -66,6 +66,7 @@ from nova.core.redaction import REDACTOR
 from nova.core.secret_store import SecretIndex, SecretStore, open_secret_store
 from nova.core.storage import Storage
 from nova.modules.builtin import BUILTIN_MODULES
+from nova.platform.resources import PsutilSampler, ResourceGovernor, ResourceStatus
 from nova.runtime.chat_runtime import ChatRuntime, ProviderPlan, ProviderSettings
 from nova.runtime.kernel_thread import KernelThread
 from nova.runtime.loop import LOOP_CLOSE_TIMEOUT_S as LOOP_CLOSE_TIMEOUT_S  # re-export
@@ -102,6 +103,7 @@ class CoreServices:
     ai: AIService
     audit: AuditLog
     consent: PermissionBroker
+    resources: ResourceGovernor
 
     def close(self) -> None:
         try:
@@ -201,6 +203,11 @@ def start_core_services(
     # -- activity log and permission broker (M8, ADR-0010)
     audit, consent = _start_permissions(storage, secrets, settings.audit.keep_days, health)
 
+    # -- resource governor (M8.3): reads nothing until a local AI worker runs
+    resources = ResourceGovernor(settings.resources, PsutilSampler())
+    set_resource_health(health, resources.status())
+    resources.add_listener(lambda status: set_resource_health(health, status))
+
     # -- connectivity
     try:
         monitor = ConnectivityMonitor.from_settings(settings.connectivity, probe=probe)
@@ -217,7 +224,7 @@ def start_core_services(
     for problem in health.problems:
         logger.warning("Service %s is %s: %s", problem.name, problem.state.value, problem.reason)
     return CoreServices(
-        paths, loaded, log_status, storage, secrets, monitor, health, ai, audit, consent
+        paths, loaded, log_status, storage, secrets, monitor, health, ai, audit, consent, resources
     )
 
 
@@ -264,6 +271,15 @@ def set_permission_health(
         "permissions",
         ServiceState.DEGRADED if degraded else ServiceState.OK,
         status.summary() + "; everything is denied until you approve it in NOVA's window",
+    )
+
+
+def set_resource_health(health: HealthReport, status: ResourceStatus) -> None:
+    """The status panel's Resources row: DEGRADED (with the reason) under pressure."""
+    health.set(
+        "resources",
+        ServiceState.DEGRADED if status.pressure else ServiceState.OK,
+        status.summary(),
     )
 
 
@@ -375,13 +391,15 @@ def check_connectivity_once(services: CoreServices) -> None:
 
 
 def create_kernel(services: CoreServices, modules: Sequence[type[Module]]) -> Kernel:
-    return Kernel(
+    kernel = Kernel(
         settings=services.config.settings,
         storage=services.storage,
         connectivity=services.connectivity,
         health=services.health,
         modules=modules,
     )
+    services.resources.bind(kernel.supervisor)  # runs its sampling task, if a worker starts
+    return kernel
 
 
 def boot_check(services: CoreServices, modules: Sequence[type[Module]] = BUILTIN_MODULES) -> Kernel:
@@ -512,6 +530,16 @@ def render_diagnostics(services: CoreServices, kernel: Kernel | None = None) -> 
         f"  grants         {consent_status.summary()}",
         "  limits         in-process checks stop mistakes, AI output and data from granting;",
         "                 they cannot stop malicious code running as your Windows user",
+    ]
+    res = services.resources
+    res_settings = res.settings
+    lines += [
+        "",
+        "Resources (M8.3)",
+        f"  state          {res.status().summary()}",
+        f"  limits         {res.llm_threads()} model threads; pressure below "
+        f"{res_settings.min_free_ram_mb} MB free or at {res_settings.pressure_cpu_percent} % CPU",
+        f"  queue          up to {res_settings.max_queued} waiting requests per slot",
     ]
     lines += [
         "",

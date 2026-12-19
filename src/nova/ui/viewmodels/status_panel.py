@@ -31,6 +31,7 @@ CORE_SERVICES = (
     ("kernel", "Kernel"),
     ("modules", "Modules"),
     ("ai", "AI"),
+    ("resources", "Resources"),
 )
 WAITING = "Waiting…"
 NOT_REPORTED = "Not reported yet"

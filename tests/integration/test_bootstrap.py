@@ -50,6 +50,7 @@ class TestHealthyStartup:
             "ai",
             "audit",
             "permissions",
+            "resources",
         }
         assert services.health.services["ai"].reason == (
             "no AI provider is set up; built-in commands only (/help)"
@@ -306,6 +307,78 @@ class TestCli:
         monkeypatch.setenv("NOVA_HOME", str(blocker / "NOVA"))
         assert app.main([]) == app.EXIT_FATAL
         assert "cannot start" in capsys.readouterr().err
+
+
+class TestResourcesAtStartup:
+    """M8.3: the resource governor starts idle and reads nothing until a worker runs."""
+
+    def test_fresh_start_is_idle_and_reads_nothing(self, services: app.CoreServices) -> None:
+        row = services.health.get("resources")
+        assert row is not None
+        assert row.state is ServiceState.OK
+        assert row.reason.startswith("idle: CPU and memory are read only while")
+        assert services.resources.samples_taken == 0
+        assert not services.resources.sampling
+        report = app.render_diagnostics(services)
+        assert "Resources (M8.3)" in report
+        assert "pressure below 2048 MB free or at 85 % CPU" in report
+        assert "up to 4 waiting requests per slot" in report
+
+    def test_limits_come_from_config(
+        self, nova_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("NOVA_RESOURCES__MIN_FREE_RAM_MB", "4096")
+        monkeypatch.setenv("NOVA_RESOURCES__MAX_QUEUED", "1")
+        svc = app.start_core_services(
+            console_stream=io.StringIO(), secret_store_factory=memory_store_factory()
+        )
+        try:
+            report = app.render_diagnostics(svc)
+            assert "pressure below 4096 MB free" in report
+            assert "up to 1 waiting requests per slot" in report
+        finally:
+            svc.close()
+
+    def test_pressure_shows_in_the_status_row(self, services: app.CoreServices) -> None:
+        from nova.platform.resources import CALM_SAMPLES, Sample
+
+        services.resources.observe(Sample(10.0, 500, 16000))
+        row = services.health.get("resources")
+        assert row is not None
+        assert row.state is ServiceState.DEGRADED
+        assert "free memory 500 MB is below 2048 MB" in row.reason
+        assert services.health.overall is ServiceState.DEGRADED
+        for _ in range(CALM_SAMPLES):
+            services.resources.observe(Sample(10.0, 8000, 16000))
+        assert services.health.get("resources").state is ServiceState.OK  # type: ignore[union-attr]
+
+    def test_the_kernel_runs_the_sampling_task_only_for_a_worker(
+        self, services: app.CoreServices
+    ) -> None:
+        import asyncio
+        import os
+
+        kernel = app.create_kernel(services, ())
+
+        async def cycle() -> None:
+            await kernel.start()
+            try:
+                await asyncio.sleep(0.05)
+                assert kernel.supervisor.tasks(owner="resources") == []
+                services.resources.worker_started(os.getpid())  # stands in for a worker
+                assert len(kernel.supervisor.tasks(owner="resources")) == 1
+                for _ in range(100):
+                    if services.resources.samples_taken:
+                        break
+                    await asyncio.sleep(0.01)
+                assert services.resources.samples_taken >= 1
+                services.resources.worker_stopped(os.getpid())
+                await asyncio.sleep(0.01)
+                assert kernel.supervisor.tasks(owner="resources") == []
+            finally:
+                await kernel.stop("test")
+
+        app.run_event_loop(cycle)
 
 
 class TestPermissionsAtStartup:

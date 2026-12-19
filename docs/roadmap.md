@@ -46,7 +46,7 @@ manual checks in [windows-manual-checklist.md](windows-manual-checklist.md).
 |---|---|---|---|
 | M1 Scaffold, M2 Core services, M3 Kernel | `main` | Complete, merged | earlier pull requests |
 | M4 Desktop shell, M5 AI layer, M6 Cloud adapters, M7 Chat integration | `main` (merge commit `065b469`, PR #3) | Complete, approved by the owner, merged 19 Dec 2026 | Windows CI on `065b469`: 1451 passed, 16 skipped; verification script FAIL 0, AUTOMATED PASS 126; the owner's local run and manual checks (M4-M7 report) |
-| M8 AI Brain | `m8-ai-brain` | **In progress**: M8.1 done (ADR-0010 to ADR-0014 accepted 19 Dec 2026); M8.2 next | [M8 plan, revision 2](roadmap/M8-IMPLEMENTATION-PLAN.md), approved 19 Dec 2026 |
+| M8 AI Brain | `m8-ai-brain` | **In progress**: M8.1 done (ADR-0010 to ADR-0014 accepted 19 Dec 2026); M8.2 done (audit log, Permission Broker, action contract); M8.3 done (resource governor); M8.4 next | [M8 plan, revision 2](roadmap/M8-IMPLEMENTATION-PLAN.md), approved 19 Dec 2026 |
 | M9-M16 | | Not started; each needs its own approval | [M8-M16 master roadmap](roadmap/M8-M16-MASTER-ROADMAP.md) |
 
 No milestone starts automatically after the previous one; nothing is merged into `main`
