@@ -1262,13 +1262,29 @@ def test_l3_modes_never_claim_zero_network() -> None:
 
 # ============================================================================ M8.4 downloads
 
-NETWORK_LIBS = ("httpx", "socket", "ssl", "http.client", "urllib.request", "urllib3", "requests")
-NETWORK_ALLOWED = (SRC / "ai" / "providers" / "chat_completions.py", PLATFORM / "models.py")
+NETWORK_LIBS = (
+    "httpx",
+    "httpcore",
+    "socket",
+    "ssl",
+    "http.client",
+    "urllib.request",
+    "urllib3",
+    "requests",
+)
+LOOPBACK = PLATFORM / "loopback.py"
+NETWORK_ALLOWED = (
+    SRC / "ai" / "providers" / "chat_completions.py",
+    PLATFORM / "models.py",
+    LOOPBACK,
+)
 
 
 def test_network_libraries_only_in_the_cloud_adapter_and_the_model_manager() -> None:
-    """Outbound HTTP lives in two places: the cloud AI adapter (M6) and model downloads
-    (ADR-0014). Workers never download (ADR-0011)."""
+    """HTTP lives in two places: the chat-completions adapter (cloud from M6; NOVA's own
+    local server from M8.5) and model downloads (ADR-0014). ``loopback.py`` may use
+    ``socket`` only to pick a free 127.0.0.1 port (checked below). Workers never
+    download (ADR-0011)."""
     offenders = [
         f"{path.relative_to(SRC)}: {name}"
         for path in python_files(SRC)
@@ -1284,3 +1300,37 @@ def test_the_model_manager_never_starts_a_process_or_touches_secrets() -> None:
     forbidden = ("subprocess", "ctypes", "keyring", "nova.core.secret_store", "nova.ai", "nova.ui")
     assert not [n for n in names if _starts(n, forbidden)]
     assert not find_process_starts((PLATFORM / "models.py").read_text(encoding="utf-8"))
+
+
+def test_loopback_only_binds_to_127_0_0_1_and_never_sends() -> None:
+    """The port picker binds 127.0.0.1 port 0 and closes; it never connects or sends."""
+    source = LOOPBACK.read_text(encoding="utf-8")
+    names = imported_modules(LOOPBACK)
+    assert [n for n in names if _starts(n, NETWORK_LIBS)] == ["socket"]
+    for call in (
+        ".connect(",
+        ".connect_ex(",
+        ".send(",
+        ".sendto(",
+        ".sendall(",
+        "create_connection",
+        ".listen(",
+        ".accept(",
+    ):
+        assert call not in source, call
+    assert 'LOOPBACK = "127.0.0.1"' in source
+    assert ".bind((LOOPBACK, 0))" in source
+
+
+def test_the_local_provider_reaches_the_network_only_through_the_adapter() -> None:
+    names = imported_modules(AI_PROVIDERS_DIR / "local.py")
+    forbidden = (
+        *NETWORK_LIBS,
+        "subprocess",
+        "ctypes",
+        "psutil",
+        "keyring",
+        "nova.core.secret_store",
+    )
+    assert not [n for n in names if _starts(n, forbidden)]
+    assert not find_process_starts((AI_PROVIDERS_DIR / "local.py").read_text(encoding="utf-8"))

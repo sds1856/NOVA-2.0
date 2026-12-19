@@ -80,6 +80,7 @@ class RevealableKey(Protocol):
 
 
 KeySource = Callable[[], RevealableKey | None]
+NetworkBackend = httpcore.AsyncNetworkBackend  # for tests of local requests
 
 LOCAL_HOST = "127.0.0.1"
 LOCAL_API_ROOT = "/v1"  # llama-server's OpenAI-compatible routes
@@ -621,3 +622,28 @@ def _looks_daily(detail: str) -> bool:
 def _utc_midnight_after(moment: datetime) -> datetime:
     day = moment.astimezone(UTC).date() + timedelta(days=1)
     return datetime(day.year, day.month, day.day, tzinfo=UTC)
+
+
+async def local_health(
+    port: int,
+    *,
+    timeout_s: float = 2.0,
+    network_backend: httpcore.AsyncNetworkBackend | None = None,
+) -> int | None:
+    """The HTTP status of ``GET /health`` on NOVA's local server, or ``None`` if nothing
+    answered. Sends **no key**: llama-server answers ``/health`` without one, so a
+    program sitting on the port learns nothing from this probe."""
+    timeout = httpx.Timeout(timeout_s)
+    try:
+        async with httpx.AsyncClient(
+            base_url=local_url(port),
+            timeout=timeout,
+            transport=PeerCheckedTransport(port, network_backend),
+            headers={"User-Agent": USER_AGENT},
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            resp = await client.get("/health")
+    except httpx.HTTPError:
+        return None
+    return resp.status_code
