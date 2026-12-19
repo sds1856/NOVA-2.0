@@ -3,9 +3,9 @@
 Status: **APPROVED AND LOCKED by the owner on 18 Dec 2026 (revision 2, commit `a951749`).**
 **PLANNING ONLY. Nothing here is implemented, and implementation has not started.**
 Approving the roadmap does not start M8. Each milestone still needs its own explicit
-approval. ADR-0010, ADR-0011 and ADR-0012 remain *Proposed* until M8.1, where the owner
-accepts them (conditionally accepted on 18 Dec 2026, pending the plan-review corrections;
-see [INDEX.md](../adr/INDEX.md)). Changing this roadmap later requires a new revision approved by the owner.
+approval. ADR-0010, ADR-0011 and ADR-0012 were conditionally accepted on 18 Dec 2026
+and finally accepted by the owner in M8.1 on 19 Dec 2026 (see
+[INDEX.md](../adr/INDEX.md)). Changing this roadmap later requires a new revision approved by the owner.
 Written 18 Dec 2026 on branch `m8-m16-planning`, based on `m7-chat-integration` at
 `560c380`. **Revision 2** (same day) applies the owner's review of `81da970`:
 - permissions;
@@ -29,9 +29,9 @@ Companion documents:
 | [M8-M16-RISK-REGISTER.md](M8-M16-RISK-REGISTER.md) | risks, security risks, mitigations |
 | [ADR index](../adr/INDEX.md) | single source of ADR numbers, statuses and numbering history |
 | [M8-IMPLEMENTATION-PLAN.md](M8-IMPLEMENTATION-PLAN.md) | detailed M8 plan (revision 2) |
-| [ADR-0010](../adr/0010-consent-gated-permissions.md) (proposed) | permissions: denied by default, explicit consent, secrets never grantable |
-| [ADR-0011](../adr/0011-worker-network-restrictions.md) (proposed) | worker processes and how network restrictions are enforced, with limits |
-| [ADR-0012](../adr/0012-third-party-licensing.md) (proposed) | licensing policy for software, models and voices |
+| [ADR-0010](../adr/0010-consent-gated-permissions.md) (accepted 19 Dec 2026) | permissions: denied by default, explicit consent, secrets never grantable |
+| [ADR-0011](../adr/0011-worker-network-restrictions.md) (accepted 19 Dec 2026) | worker processes and how network restrictions are enforced, with limits |
+| [ADR-0012](../adr/0012-third-party-licensing.md) (accepted 19 Dec 2026) | licensing policy for software, models and voices |
 
 ## 1. Repository state at planning time
 

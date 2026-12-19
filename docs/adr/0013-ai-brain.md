@@ -1,6 +1,6 @@
 # ADR-0013: AI Brain (BrainService, labels, intent and planner contracts, model selection)
 
-- **Status:** Proposed (M8.1). Awaits the owner's acceptance. Builds on ADR-0007 (AI
+- **Status:** Accepted (M8.1) by the owner on 19 Dec 2026. Builds on ADR-0007 (AI
   layer), ADR-0008 (cloud adapters) and ADR-0009 (chat integration), and depends on
   ADR-0010 (consent), ADR-0011 (worker network) and ADR-0014 (model management).
 - **Plan:** [M8 implementation plan](../roadmap/M8-IMPLEMENTATION-PLAN.md), steps M8.5-M8.9.

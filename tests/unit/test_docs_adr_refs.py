@@ -31,6 +31,11 @@ ACCEPTED_FILES = {
     "0007": "0007-ai-layer.md",
     "0008": "0008-cloud-ai-adapters.md",
     "0009": "0009-chat-integration.md",
+    "0010": "0010-consent-gated-permissions.md",
+    "0011": "0011-worker-network-restrictions.md",
+    "0012": "0012-third-party-licensing.md",
+    "0013": "0013-ai-brain.md",
+    "0014": "0014-model-management.md",
 }
 
 # Words that may follow "ADR-NNNN (" without naming the ADR's topic.
@@ -152,7 +157,8 @@ def entries() -> dict[str, Entry]:
 
 def test_index_lists_every_section(entries: dict[str, Entry]) -> None:
     kinds = {e.section for e in entries.values()}
-    assert kinds == {"accepted", "proposed", "reserved"}
+    assert kinds <= {"accepted", "proposed", "reserved"}
+    assert {"accepted", "reserved"} <= kinds
     assert [n for n in sorted(entries)] == [f"{i:04d}" for i in range(1, len(entries) + 1)]
 
 

@@ -1,8 +1,7 @@
 # ADR-0010: Consent-gated permissions and the Permission Broker
 
-- **Status:** Proposed. **Conditionally accepted** by the owner on 18 Dec 2026, pending
-  corrections (revision 2 of this ADR, below) and the numbering reconciliation in
-  [INDEX.md](INDEX.md). Final acceptance happens in M8.1, and the ADR takes effect only then. Once accepted, it **replaces the
+- **Status:** Accepted (M8.1) by the owner on 19 Dec 2026 (revision 2; conditionally accepted on 18 Dec 2026,
+  numbering in [INDEX.md](INDEX.md)). It **replaces the
   reserved-permission table in ADR-0005** for subsystem services and skills. Everything
   else in ADR-0005 stays: module manifests, no third-party code, no dynamic loading, and
   in-process checks being misuse guards.

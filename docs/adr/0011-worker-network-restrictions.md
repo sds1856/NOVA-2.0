@@ -1,8 +1,7 @@
 # ADR-0011: Worker processes and network restrictions
 
-- **Status:** Proposed. **Conditionally accepted** by the owner on 18 Dec 2026, pending
-  corrections (revision 2 of this ADR, below) and the numbering reconciliation in
-  [INDEX.md](INDEX.md). Final acceptance happens in M8.1.
+- **Status:** Accepted (M8.1) by the owner on 19 Dec 2026 (revision 2; conditionally accepted on 18 Dec 2026,
+  numbering in [INDEX.md](INDEX.md)).
 - **Related:** ADR-0003 (connectivity and privacy: zero traffic by default), ADR-0010
   (permissions), [M8-M16-ARCHITECTURE.md](../roadmap/M8-M16-ARCHITECTURE.md) F5.
 

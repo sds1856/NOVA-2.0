@@ -1,6 +1,7 @@
 # ADR-0005: Module permissions and trust
 
-- **Status:** Accepted (M3)
+- **Status:** Accepted (M3). Its reserved-permission table is replaced for subsystem
+  services and skills by ADR-0010 (accepted 19 Dec 2026); the rest stays in force.
 
 ## Context
 

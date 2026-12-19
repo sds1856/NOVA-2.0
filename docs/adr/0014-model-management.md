@@ -1,6 +1,6 @@
 # ADR-0014: Model management and downloads (catalogue, download flow, pinned binaries)
 
-- **Status:** Proposed (M8.1). Awaits the owner's acceptance. Depends on ADR-0010
+- **Status:** Accepted (M8.1) by the owner on 19 Dec 2026. Depends on ADR-0010
   (consent: each download needs a `network.host` grant), ADR-0011 (worker processes) and
   ADR-0012 (licensing).
 - **Plan:** [M8 implementation plan](../roadmap/M8-IMPLEMENTATION-PLAN.md), step M8.4.

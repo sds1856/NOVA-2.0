@@ -1,8 +1,7 @@
 # ADR-0012: Third-party software, model and voice licensing
 
-- **Status:** Proposed. **Conditionally accepted** by the owner on 18 Dec 2026, pending
-  corrections and the numbering reconciliation in [INDEX.md](INDEX.md). Final acceptance
-  happens in M8.1.
+- **Status:** Accepted (M8.1) by the owner on 19 Dec 2026 (conditionally accepted on 18 Dec 2026, numbering in
+  [INDEX.md](INDEX.md)).
 - **Related:** [M8-M16-TECH-STACK.md](../roadmap/M8-M16-TECH-STACK.md),
   [M8-M16-RISK-REGISTER.md](../roadmap/M8-M16-RISK-REGISTER.md) R-L1 to R-L5.
 

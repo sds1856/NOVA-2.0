@@ -4,7 +4,7 @@ This index is the **single source of truth for ADR numbers**. A number, once giv
 accepted ADR, is never reused or changed. A superseded ADR keeps its number and file,
 and its status says what replaces it.
 
-## Accepted (unchanged; never renumbered)
+## Accepted (never renumbered)
 
 | ADR | Title | Status |
 |---|---|---|
@@ -12,26 +12,16 @@ and its status says what replaces it.
 | [0002](0002-secret-storage.md) | Secret storage | Accepted (M2) |
 | [0003](0003-connectivity-privacy.md) | Privacy-first connectivity monitoring | Accepted (M2) |
 | [0004](0004-kernel-and-modules.md) | Kernel, event bus, module lifecycle and bounded exit | Accepted (M3) |
-| [0005](0005-module-permissions-and-trust.md) | Module permissions and trust | Accepted (M3). Its reserved-permission table would be replaced for subsystem services by ADR-0010 once that ADR is accepted; the rest of ADR-0005 stays in force. |
+| [0005](0005-module-permissions-and-trust.md) | Module permissions and trust | Accepted (M3). Its reserved-permission table is replaced for subsystem services and skills by ADR-0010 (accepted 19 Dec 2026); the rest of ADR-0005 stays in force. |
 | [0006](0006-desktop-shell.md) | Desktop shell | Accepted (M4) |
 | [0007](0007-ai-layer.md) | AI layer | Accepted (M5) |
 | [0008](0008-cloud-ai-adapters.md) | Cloud AI adapters | Accepted (M6) |
 | [0009](0009-chat-integration.md) | Chat integration | Accepted (M7) |
-
-## Proposed (owner's conditional acceptance on 18 Dec 2026, pending corrections; final acceptance in M8.1)
-
-| ADR | Title |
-|---|---|
-| [0010](0010-consent-gated-permissions.md) | Consent-gated permissions and the Permission Broker |
-| [0011](0011-worker-network-restrictions.md) | Worker processes and network restrictions |
-| [0012](0012-third-party-licensing.md) | Third-party software, model and voice licensing |
-
-## Proposed in M8.1 (awaiting the owner's acceptance)
-
-| ADR | Title |
-|---|---|
-| [0013](0013-ai-brain.md) | AI Brain (BrainService, labels, intent and planner contracts, model selection) |
-| [0014](0014-model-management.md) | Model management and downloads (catalogue, download flow, pinned binaries) |
+| [0010](0010-consent-gated-permissions.md) | Consent-gated permissions and the Permission Broker | Accepted (M8.1, 19 Dec 2026) |
+| [0011](0011-worker-network-restrictions.md) | Worker processes and network restrictions | Accepted (M8.1, 19 Dec 2026) |
+| [0012](0012-third-party-licensing.md) | Third-party software, model and voice licensing | Accepted (M8.1, 19 Dec 2026) |
+| [0013](0013-ai-brain.md) | AI Brain (BrainService, labels, intent and planner contracts, model selection) | Accepted (M8.1, 19 Dec 2026) |
+| [0014](0014-model-management.md) | Model management and downloads (catalogue, download flow, pinned binaries) | Accepted (M8.1, 19 Dec 2026) |
 
 ## Reserved for M8-M16 (not written yet)
 
