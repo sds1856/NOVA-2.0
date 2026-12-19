@@ -474,9 +474,16 @@ def firewall_rule_script(programs: Mapping[str, Path]) -> str:
 
 
 def firewall_removal_script() -> str:
+    """Remove NOVA's worker rules; nothing to remove is success, not an error.
+
+    PowerShell exits with code 1 when its last command reported an error, even one
+    silenced with ``-ErrorAction SilentlyContinue`` (seen in Windows CI when the rules
+    were already gone), so the rules are looked up first and removed only if present.
+    """
     return (
         "$ErrorActionPreference = 'Stop'; "
-        f"Remove-NetFirewallRule -Group '{FIREWALL_GROUP}' -ErrorAction SilentlyContinue"
+        f"$rules = @(Get-NetFirewallRule -Group '{FIREWALL_GROUP}' -ErrorAction SilentlyContinue); "
+        "if ($rules.Count -gt 0) { $rules | Remove-NetFirewallRule }; exit 0"
     )
 
 

@@ -27,6 +27,7 @@ from nova.core.tasks import TaskSupervisor
 from nova.platform import netguard
 from nova.platform.elevation import ElevationCancelledError, HardenPlan, harden_network
 from nova.platform.netguard import (
+    FIREWALL_GROUP,
     HARDENED_CLAIM,
     STANDARD_CLAIM,
     ConnectionMonitor,
@@ -35,6 +36,7 @@ from nova.platform.netguard import (
     SocketInfo,
     check_firewall,
     evaluate_firewall,
+    firewall_removal_script,
     firewall_rule_script,
     is_violation,
     monitor_workers,
@@ -610,3 +612,12 @@ class TestHardenFlow:
 
         with pytest.raises(FirewallError, match="no worker programs"):
             await harden_network({}, confirm=confirm, audit=audit_log(), check=check)
+
+
+def test_firewall_removal_succeeds_with_nothing_to_remove() -> None:
+    # PowerShell's exit code follows the last command's error state, even a silenced
+    # one; the script removes only rules it found and ends with an explicit exit 0.
+    script = firewall_removal_script()
+    assert f"Get-NetFirewallRule -Group '{FIREWALL_GROUP}'" in script
+    assert "if ($rules.Count -gt 0) { $rules | Remove-NetFirewallRule }" in script
+    assert script.endswith("exit 0")

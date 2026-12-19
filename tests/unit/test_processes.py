@@ -32,6 +32,7 @@ from nova.platform.processes import (
     WorkerState,
     build_command,
     file_sha256,
+    powershell_error_text,
     verify_pinned,
     worker_environment,
 )
@@ -466,3 +467,15 @@ def test_job_objects_are_refused_outside_windows() -> None:
 
     with pytest.raises(JobObjectError, match="only on Windows"):
         JobObject(memory_limit_mb=None, cpu_rate_percent=None)
+
+
+def test_powershell_error_text_reads_clixml() -> None:
+    clixml = (
+        b"#< CLIXML\r\n"
+        b'<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">'
+        b'<S S="Error">No rule &amp; no luck_x000D__x000A_</S>'
+        b'<S S="Error">second line_x000D__x000A_</S></Objs>'
+    )
+    assert powershell_error_text(clixml) == "No rule & no luck"
+    assert powershell_error_text(b"plain error\r\nmore") == "plain error"
+    assert powershell_error_text(b"") == ""

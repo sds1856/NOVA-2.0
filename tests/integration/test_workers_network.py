@@ -187,5 +187,8 @@ async def _hardened_mode_checks(exe: Path) -> None:
         assert after.problem == "firewall rule missing or disabled for: curl.exe"
     finally:
         run_powershell(firewall_removal_script())
+    # Removing again, with nothing left to remove, is success (remove_hardening's case
+    # when the rules were deleted outside NOVA).
+    run_powershell(firewall_removal_script())
     leftover = await check_firewall([exe])
     assert leftover.mode is NetworkMode.STANDARD

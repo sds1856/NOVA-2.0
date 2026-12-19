@@ -682,6 +682,24 @@ def run_powershell(script: str, *, timeout_s: float = 60.0) -> str:
         process.communicate()
         raise WorkerError("PowerShell did not finish in time") from exc
     if process.returncode != 0:
-        first = err.decode("utf-8", "replace").strip().splitlines()[:1]
-        raise WorkerError("A PowerShell command failed", detail=first[0][:200] if first else "")
+        raise WorkerError("A PowerShell command failed", detail=powershell_error_text(err)[:200])
     return out.decode("utf-8", "replace")
+
+
+_CLIXML_ERROR = re.compile(r'<S S="Error">(.*?)</S>', re.DOTALL)
+_CLIXML_ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
+
+
+def powershell_error_text(stderr: bytes) -> str:
+    """The first error line PowerShell wrote. A non-interactive PowerShell writes its
+    error stream as CLIXML (a first line ``#< CLIXML``), so the error text is taken from
+    its ``Error`` strings."""
+    text = stderr.decode("utf-8", "replace").strip()
+    if text.startswith("#< CLIXML"):
+        parts = _CLIXML_ERROR.findall(text)
+        text = "".join(parts)
+        text = _CLIXML_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+        for entity, char in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&amp;", "&")):
+            text = text.replace(entity, char)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[0] if lines else ""
