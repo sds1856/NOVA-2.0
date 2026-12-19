@@ -1,6 +1,7 @@
 # NOVA 2.0: status and roadmap
 
-Audit of 16 Dec 2026, at commit `e476873` (`m4-desktop-shell`). Statuses: **Complete**
+Feature inventory: audit of 16 Dec 2026 at `e476873`, with rows updated through M7.
+Milestones and roadmap: updated 19 Dec 2026 to the approved M8-M16 numbering. Statuses: **Complete**
 (automated tests on Linux and Windows CI), **Partial**, **Not implemented**,
 **Blocked**, **Needs real Windows verification** (only a person on a real PC can judge).
 
@@ -23,66 +24,59 @@ Audit of 16 Dec 2026, at commit `e476873` (`m4-desktop-shell`). Statuses: **Comp
 | `privacy.local_only` | Complete (M5) | enforced by the AI router: a cloud provider is never called |
 | AI layer (interface, router, fallback, quota, offline responder) | Complete (M5, no providers yet) | [ADR-0007](adr/0007-ai-layer.md); adapters in M6 |
 | Free cloud AI providers (Groq, Gemini, OpenRouter) | Complete in the console (M6); needs real Windows verification with real keys | contract and integration tests; live tests opt-in; [ADR-0008](adr/0008-cloud-ai-adapters.md), [ai-providers.md](ai-providers.md) |
-| Local AI (optional) | Not implemented | Phase 02 |
+| Local AI (optional) | Not implemented | M8 (in progress) |
 | Chat history, provider settings, streaming replies | Complete (M7) | schema v3, `[history] keep_days`; runtime, view-model and window tests with scripted providers |
-| Voice input and speech output | Not implemented | Phase 02 |
-| Memory | Not implemented | Phase 02 |
-| Skills and safe PC control | Not implemented | Phase 02 |
-| Vision and screen understanding | Not implemented | Phase 02 |
-| Installer and Start menu launch | Not implemented | M8; today NOVA runs from source with `uv` |
-| User guide, troubleshooting, security guide, release notes | Partial | README and ADRs exist; M8 |
+| Voice input and speech output | Not implemented | M9 |
+| Memory | Not implemented | M12 |
+| Skills and safe PC control | Not implemented | M11 |
+| Vision and screen understanding | Not implemented | M10 |
+| Installer and Start menu launch | Not implemented | M16; today NOVA runs from source with `uv` |
+| User guide, troubleshooting, security guide, release notes | Partial | README and ADRs exist; M16 |
 
 No `TODO` or `FIXME` remains in the code. Every unfinished feature shows a plain notice
 ("Later milestone", "AI is unavailable"); nothing simulates success.
 
 ## Milestone status
 
-Updated 16 Dec 2026. "Windows CI" is a GitHub Actions run on `windows-latest`; "Linux"
-is the development container. Neither replaces the manual checks in
-[windows-manual-checklist.md](windows-manual-checklist.md).
+Updated 19 Dec 2026. "Windows CI" is a GitHub Actions run on `windows-latest` (Windows
+Server, not Windows 10 or 11); "Linux" is the development container. Neither replaces the
+manual checks in [windows-manual-checklist.md](windows-manual-checklist.md).
 
 | Milestone | Branch | Status | Evidence |
 |---|---|---|---|
 | M1 Scaffold, M2 Core services, M3 Kernel | `main` | Complete, merged | earlier pull requests |
-| M4 Desktop shell | `m4-desktop-shell` (head `e476873`) | Complete, **not merged** (awaits approval) | Windows CI run 49597900240: 1172 passed, 10 skipped |
-| M5.1 AI contracts, ADR-0007, this roadmap | `m5-ai-layer` | Complete | `41fe210` |
-| M5.2 Router: fallback chain, circuit breaker | `m5-ai-layer` | Complete | `6eb963d` |
-| M5.3 Quota tracker, schema v2, tzdata | `m5-ai-layer` | Complete | `60a1272`, Windows CI run 49808703133: success (covers M5.1-M5.3) |
-| M5.4 Offline Responder | `m5-ai-layer` | Complete | `a662cd5` |
-| M5.5 AI service wired into NOVA | `m5-ai-layer` | Complete | `b6d6812`, Windows CI run 49813088212: success, 1292 passed, 10 skipped; `nova --diagnose` all OK with the `ai` entry |
-| M6 Cloud provider adapters | `m6-cloud-adapters` | Implemented; see the M6 report | `bfe6b35` M6.1, `b636101` M6.2, M6.3 docs and live tests |
-| M7 Chat, history, provider settings | `m7-chat-integration` | Implemented, **not merged**; see the M7 report | `e8b427b` M7.1, `0e2cedc` M7.2, `2687c74` M7.3, `8bf549d` M7.4, `a3ab3c2`/`45a0998` M7.5, M7.6 docs |
-| M4-M7 Windows verification | `m7-chat-integration` | Script ready (`scripts/verify-m4-m7.ps1`); awaits the owner's run on a real PC | its own Windows CI workflow runs the same script |
-| M8 Hardening, installer, docs, `v0.1.0` | | Not started (needs the installer decision) | |
+| M4 Desktop shell, M5 AI layer, M6 Cloud adapters, M7 Chat integration | `main` (merge commit `065b469`, PR #3) | Complete, approved by the owner, merged 19 Dec 2026 | Windows CI on `065b469`: 1451 passed, 16 skipped; verification script FAIL 0, AUTOMATED PASS 126; the owner's local run and manual checks (M4-M7 report) |
+| M8 AI Brain | `m8-ai-brain` | **In progress** (M8.1 ADRs and reference check) | [M8 plan, revision 2](roadmap/M8-IMPLEMENTATION-PLAN.md), approved 19 Dec 2026 |
+| M9-M16 | | Not started; each needs its own approval | [M8-M16 master roadmap](roadmap/M8-M16-MASTER-ROADMAP.md) |
 
-`m5-ai-layer` starts at `e476873`, the head of `m4-desktop-shell`; nothing is merged
-into `main` without the owner's approval.
+No milestone starts automatically after the previous one; nothing is merged into `main`
+without the owner's approval.
 
-## Roadmap
+## Roadmap (M8-M16 numbering)
 
-Phase 01 ends with `v0.1.0`: M5 AI layer, M6 cloud adapters, M7 chat and settings, M8
-hardening and release. Phase 02 adds local AI, voice, memory, skills and vision.
+The owner approved the M8-M16 roadmap (revision 2) on 18 Dec 2026. It replaces the
+earlier "Phase 01 ends with M8 hardening and `v0.1.0`; Phase 02 adds local AI, voice,
+memory, skills and vision" plan (decision D1 in the master roadmap). ADR numbers are
+listed in [adr/INDEX.md](adr/INDEX.md).
 
-| Area | Exists | Remains | When |
-|---|---|---|---|
-| 1. Desktop application and UI | window, pages, tray, accessibility, chat wired to the AI, AI services card, history (M7) | a full history page with search | M8, Phase 02 |
-| 2. AI brain and providers | interface, router, circuit breaker, quota, offline responder, AI service (M5) | | done in M5 |
-| | | one OpenAI-compatible adapter for the free tiers of Groq, Gemini and OpenRouter; keys in Credential Manager | M6 |
-| 3. Local AI | interface slot (M5) | optional local provider (Ollama or llama.cpp on this PC only), never required | Phase 02 |
-| 4. Voice | honest notice, no microphone access | offline speech-to-text, speech output, push-to-talk only | Phase 02 |
-| 5. Memory and history | saved, deletable chat history; `keep_days` (M7) | user-visible, deletable memory | Phase 02 |
-| 6. Skills and PC control | permission model (reserved, denied) | allow-listed actions, a confirmation for every action | Phase 02 |
-| 7. Vision | nothing | screen capture only on an explicit user action | Phase 02 |
-| 8. Security and privacy | secret store, redaction, no-network default, architecture rules | AI keys flow, `local_only`, per-provider privacy notes, security guide | M5-M8 |
-| 9. Settings and configuration | config file, preferences, `[ai]` and key commands (M6), AI services card (M7) | | done in M7 |
-| 10. Performance and reliability | bounded shutdown, idle CPU under 2 % | streaming without blocking the window, provider timeouts | M6-M8 |
-| 11. Installation and packaging | `uv sync`, wheel built in CI | installer or launcher, Start menu entry, uninstall | M8 |
-| 12. Documentation and release | README, ADRs, checklist | user guide, troubleshooting, security guide, release notes, final report | M8 |
+| Milestone | Delivers | Exists today |
+|---|---|---|
+| M8 AI Brain | optional local model (`llama-server` on `127.0.0.1`), Context Manager, Intent Router, Planner (proposals only), BrainService and labels; Permission Broker, Audit Log, Resource Governor, Model Manager, Process Supervisor | AI layer, cloud adapters and chat (M5-M7); permission model with reserved, always-denied permissions (M3) |
+| M9 Voice | push-to-talk speech-to-text, speech output, optional wake word, Hindi and English | honest notice, no microphone access |
+| M10 Vision | screenshots only on a user action, OCR, window and UI understanding | nothing |
+| M11 Skills | typed, permissioned actions run only by the Skill Engine after the broker authorizes | nothing (M8 planner proposes only) |
+| M12 Memory | long-term, searchable, correctable memory with sources and consent | saved, deletable chat history (M7) |
+| M13 Automation | approved, resumable workflows and schedules | nothing |
+| M14 Security | independent review, threat model, adversarial and fuzz suites, backup and restore | secret store, redaction, no-network default, architecture rules (M2-M7) |
+| M15 Integration | one command flow across text, voice, vision, skills, memory and automation | |
+| M16 Release | installer and uninstaller, frozen app, guides, `v1.0.0` after approval | `uv sync`; wheel built in CI |
 
 ## Decisions that need the owner's approval
 
-1. How long chat history is kept: M7 keeps it until the user deletes it, with `[history] keep_days` as an option. Changing the default is the owner's call.
-2. Installer format (a launcher over `uv`, or a frozen `.exe`): before M8.
-3. Local AI runtime: Phase 02.
-4. Privacy rules for the microphone, screen capture and PC control: Phase 02.
-5. Merging M4 into `main`; M5 builds on `m4-desktop-shell`.
+1. Final acceptance of ADR-0010 (consent), ADR-0011 (worker network), ADR-0012
+   (licensing), ADR-0013 (AI Brain) and ADR-0014 (model management): M8.1.
+2. The default local model, after the M8.5 benchmark on the owner's PC.
+3. Each model or binary download, approved separately with its licence and hash.
+4. How long chat history is kept: M7 keeps it until the user deletes it, with
+   `[history] keep_days` as an option.
+5. Installer format: M16.
