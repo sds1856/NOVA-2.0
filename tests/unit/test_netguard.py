@@ -364,7 +364,12 @@ class TestMonitorWithRealWorkers:
         )
         sup, _, audit = await self._run(source)
         await wait_until(lambda: sup.status("test-worker").state is WorkerState.FAILED)  # type: ignore[union-attr]
-        assert "UDP 192.0.2.1:9" in sup.status("test-worker").reason  # type: ignore[union-attr]
+        reason = sup.status("test-worker").reason  # type: ignore[union-attr]
+        # Windows' UDP table holds no destination: the socket is seen by its non-loopback
+        # local endpoint instead (for example "UDP 0.0.0.0:55787").
+        assert "opened a network connection (UDP " in reason
+        if not WINDOWS:
+            assert "UDP 192.0.2.1:9" in reason
         assert ("network.violation", "denied", "killed") in actions(audit)
         await sup.stop_all()
 

@@ -213,7 +213,8 @@ def psutil_sockets(pid: int) -> list[SocketInfo]:
 
 def is_violation(sock: SocketInfo) -> bool:
     """Any non-loopback remote address, or a socket bound to a non-loopback local
-    address (a listener reachable from the network, or a UDP endpoint)."""
+    address (a listener reachable from the network, or a UDP endpoint). Windows' UDP
+    table records no destination, so there a UDP socket is caught by its local address."""
     if sock.remote is not None and not _is_loopback_host(sock.remote[0]):
         return True
     if sock.local is None:
