@@ -205,11 +205,11 @@ Defined in [ADR-0010](../adr/0010-consent-gated-permissions.md). Summary:
 ```python
 @dataclass(frozen=True)
 class ActionRequest:
-    action: str            # "files.move", "apps.open", "input.type", ... (registered names only)
+    action: str  # "files.move", "apps.open", "input.type", ... (registered names only)
     args: Mapping[str, JSON]  # validated against the action's schema
-    risk: RiskLevel        # READ_ONLY < REVERSIBLE < SENSITIVE < DESTRUCTIVE
-    origin: Origin         # user | brain (with model id) | workflow (with run id)
-    reason: str            # shown to the user
+    risk: RiskLevel  # READ_ONLY < REVERSIBLE < SENSITIVE < DESTRUCTIVE
+    origin: Origin  # user | brain (with model id) | workflow (with run id)
+    reason: str  # shown to the user
     correlation_id: str
 ```
 

@@ -26,12 +26,17 @@ and its status says what replaces it.
 | [0011](0011-worker-network-restrictions.md) | Worker processes and network restrictions |
 | [0012](0012-third-party-licensing.md) | Third-party software, model and voice licensing |
 
+## Proposed in M8.1 (awaiting the owner's acceptance)
+
+| ADR | Title |
+|---|---|
+| [0013](0013-ai-brain.md) | AI Brain (BrainService, labels, intent and planner contracts, model selection) |
+| [0014](0014-model-management.md) | Model management and downloads (catalogue, download flow, pinned binaries) |
+
 ## Reserved for M8-M16 (not written yet)
 
 | ADR | Title | Milestone |
 |---|---|---|
-| 0013 | AI Brain (BrainService, labels, intent and planner contracts, model selection) | M8.1 |
-| 0014 | Model management and downloads (catalogue, download flow, pinned binaries) | M8.1 |
 | 0015 | Voice | M9.1 |
 | 0016 | Vision | M10.1 |
 | 0017 | Skills | M11.1 |
@@ -61,5 +66,8 @@ mapping, for anyone reading the older commit:
 | Automation | 0018 | **0019** |
 
 Every planning document at or after `a951749`, the M8 implementation plan, and the
-ADR files themselves use the current numbering. A check in the M8 plan (M8.1) fails the
-build if any document cites an ADR number with a different title.
+ADR files themselves use the current numbering. `tests/unit/test_docs_adr_refs.py` (M8.1)
+fails the build if a document, source file or script cites an ADR number that is not in
+this index, if a citation's topic word does not match the title listed here, if an ADR
+file's number, title or status disagrees with this index, or if an accepted ADR's file
+name changes. The numbering history table above is exempt from the topic check.

@@ -24,6 +24,20 @@ def test_readme_has_a_single_current_status() -> None:
     assert "M6 (cloud AI adapters)" not in text
 
 
+# Files the approved M8 plan names before they exist. Only that plan may cite them, and
+# each entry must be removed once the file is created (test below), so the list shrinks.
+PLANNED_IN_M8_PLAN = {
+    "tests/unit/test_audit.py",
+    "tests/integration/test_workers_network.py",
+    "tests/fixtures/bench/short_en.txt",
+}
+M8_PLAN = REPO / "docs" / "roadmap" / "M8-IMPLEMENTATION-PLAN.md"
+
+
+def test_planned_paths_are_removed_once_they_exist() -> None:
+    assert sorted(p for p in PLANNED_IN_M8_PLAN if (REPO / p).exists()) == []
+
+
 def documents() -> list[Path]:
     return [README, *sorted((REPO / "docs").rglob("*.md"))]
 
@@ -37,6 +51,7 @@ def test_local_links_and_repository_paths_exist(document: Path) -> None:
         if not external and not (document.parent / target).exists():
             missing.append(target)
     for path in re.findall(r"`((?:src|tests|docs|config)/[\w./-]+)`", text):
-        if not (REPO / path).exists():
+        planned = document == M8_PLAN and path in PLANNED_IN_M8_PLAN
+        if not (REPO / path).exists() and not planned:
             missing.append(path)
     assert missing == []
