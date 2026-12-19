@@ -1229,3 +1229,32 @@ def test_process_start_detector_flags(snippet: str) -> None:
 
 def test_process_start_detector_allows_ordinary_code() -> None:
     assert not find_process_starts("run(task)\nloop.call_soon(f)\nf(shell=False)\nos.getpid()")
+
+
+# ============================================================================ M8.4 network (N6)
+
+APPCONTAINER_WORDS = re.compile(r"(?i)appcontainer|SECURITY_CAPABILITIES|CreateAppContainerProfile")
+
+
+def test_no_shipped_code_uses_or_claims_appcontainers() -> None:
+    """N6: L5 is research only (docs/research/appcontainer-spike.md). Only netguard's
+    docstring may name it, to say it is not claimed."""
+    offenders = [
+        str(path.relative_to(SRC))
+        for path in python_files(SRC)
+        if APPCONTAINER_WORDS.search(path.read_text(encoding="utf-8"))
+        and path != PLATFORM / "netguard.py"
+    ]
+    assert not offenders, offenders
+    text = (PLATFORM / "netguard.py").read_text(encoding="utf-8")
+    assert "**L5, AppContainer**: research only" in text
+    assert "Nothing\n  here claims it." in text
+
+
+def test_l3_modes_never_claim_zero_network() -> None:
+    from nova.platform import netguard
+
+    claims = " ".join((netguard.STANDARD_CLAIM, *netguard.STANDARD_LIMITS)).lower()
+    assert "not a guarantee" in claims
+    for phrase in ("zero network", "guaranteed", "cannot connect", "fully isolated"):
+        assert phrase not in claims

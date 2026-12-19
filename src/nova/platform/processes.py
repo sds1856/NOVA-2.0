@@ -30,6 +30,7 @@ Logs and audit entries name the worker and its option names only, never option v
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import hmac
@@ -618,3 +619,69 @@ def _launch_process(spec: WorkerSpec) -> tuple[ProcessHandle, JobObject | None, 
     with contextlib.suppress(OSError, AttributeError):
         os.setpriority(os.PRIO_PROCESS, process.pid, 10)
     return process, None, "no Job Object (Windows only): limits not enforced"
+
+
+# ---------------------------------------------------------------------------- system tools
+
+
+def powershell_path() -> Path:
+    """Windows PowerShell 5.1, from the Windows folder (never from PATH)."""
+    root = os.environ.get("SYSTEMROOT") or r"C:\Windows"  # Windows: case-insensitive
+    return Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+
+
+def encoded_powershell_arguments(script: str) -> list[str]:
+    """Arguments that run ``script`` without a profile, without prompts and without a
+    script file (``-EncodedCommand``: UTF-16LE, base64)."""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        encoded,
+    ]
+
+
+# Without this, Windows PowerShell writes redirected output in the console's code page, and
+# a path with non-ASCII letters (a user name, for example) would be garbled.
+_UTF8_OUTPUT = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+
+
+def run_powershell(script: str, *, timeout_s: float = 60.0) -> str:
+    """Run a NOVA-written PowerShell script (not elevated) and return what it printed.
+
+    Used to read the Windows Firewall state (ADR-0011 L4). The tool is Windows' own
+    PowerShell, found by absolute path; it is not hash-pinned because Windows updates it.
+    """
+    if sys.platform != "win32":
+        raise WorkerError("PowerShell is used only on Windows")
+    tool = powershell_path()
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = 0  # SW_HIDE
+    try:
+        process = subprocess.Popen(  # noqa: S603 - Windows' PowerShell, NOVA's own script
+            [str(tool), *encoded_powershell_arguments(_UTF8_OUTPUT + script)],
+            executable=str(tool),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            close_fds=True,
+            shell=False,
+            startupinfo=startup,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except OSError as exc:
+        raise WorkerError("PowerShell could not be started", detail=type(exc).__name__) from exc
+    try:
+        out, err = process.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        process.kill()
+        process.communicate()
+        raise WorkerError("PowerShell did not finish in time") from exc
+    if process.returncode != 0:
+        first = err.decode("utf-8", "replace").strip().splitlines()[:1]
+        raise WorkerError("A PowerShell command failed", detail=first[0][:200] if first else "")
+    return out.decode("utf-8", "replace")

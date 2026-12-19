@@ -42,6 +42,17 @@ jobs:
           uv run pytest tests/integration/test_run_mode.py -v -p no:cacheprovider
           --basetemp="${{ runner.temp }}\pytest-run-mode"
           --junitxml="${{ runner.temp }}\reports\pytest-run-mode.xml" -o junit_logging=all
+      # Creates real Windows Firewall rules (the runner is an administrator account) for a
+      # copy of curl.exe in a temporary folder, checks that they block at once, deletes
+      # one, and removes all rules again. Contacts only the TEST-NET address 192.0.2.1.
+      - name: Network - Hardened mode with real firewall rules (N4, N5)
+        timeout-minutes: 5
+        env:
+          FIREWALL_TESTS: "1"
+        run: >-
+          uv run pytest tests/integration/test_workers_network.py -v -rA -p no:cacheprovider
+          --basetemp="${{ runner.temp }}\pytest-firewall"
+          --junitxml="${{ runner.temp }}\reports\pytest-firewall.xml" -o junit_logging=all
       - name: Desktop UI - real window on Windows (nova --gui opens, stops cleanly; exit 3 without Qt)
         run: >-
           uv run pytest tests/gui/test_launch.py -v -rA -p no:cacheprovider
