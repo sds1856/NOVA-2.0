@@ -2,7 +2,7 @@
 
 The schema version lives in SQLite's built-in ``PRAGMA user_version``. Migrations are
 append-only: a released migration is never edited; later milestones add new ones
-(usage counters in M5, chat history in M7, memory in a later phase).
+(usage counters in M5, chat history in M7, audit and consent in M8, memory in M12).
 """
 
 from __future__ import annotations
@@ -88,6 +88,47 @@ MIGRATIONS: tuple[Migration, ...] = (
             ") STRICT",
             "CREATE INDEX chat_messages_by_conversation ON chat_messages (conversation_id, id)",
             "CREATE INDEX conversations_by_update ON conversations (updated_at)",
+        ),
+    ),
+    Migration(
+        4,
+        "M8: audit log, consent grants, models, AI kind and model on chat messages",
+        (
+            # Append-only activity record (ADR-0010 F2). Never message text, secrets or
+            # OCR text: targets are short, redacted descriptions. Each row's MAC covers the
+            # previous row's MAC and this row's fields: keyed (HMAC, audit.chain.v1) when
+            # Credential Manager is available, otherwise an unkeyed SHA-256 chain, marked.
+            "CREATE TABLE audit_log ("
+            " id INTEGER PRIMARY KEY,"
+            " at TEXT NOT NULL, correlation_id TEXT NOT NULL,"
+            " actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,"
+            " decision TEXT NOT NULL, outcome TEXT NOT NULL,"
+            " chain TEXT NOT NULL CHECK (chain IN ('keyed', 'unkeyed')),"
+            " prev_mac TEXT NOT NULL, row_mac TEXT NOT NULL"
+            ") STRICT",
+            "CREATE INDEX audit_log_by_time ON audit_log (at)",
+            # Only grants meant to outlive the session ('until_revoked', 'until_date').
+            # Each row is signed (consent.grant.v1) together with the grant epoch kept in
+            # Credential Manager; a row without a valid signature is ignored. "Once" and
+            # "this session" grants are never written here. Revoked grants are deleted.
+            "CREATE TABLE consent_grants ("
+            " id INTEGER PRIMARY KEY,"
+            " grant_id TEXT NOT NULL UNIQUE,"
+            " permission TEXT NOT NULL, scope TEXT NOT NULL, requester TEXT NOT NULL,"
+            " duration TEXT NOT NULL CHECK (duration IN ('until_revoked', 'until_date')),"
+            " expires_at TEXT, granted_at TEXT NOT NULL,"
+            " epoch INTEGER NOT NULL, signature TEXT NOT NULL"
+            ") STRICT",
+            # Installed model and binary files (ADR-0014). Measured benchmark numbers only.
+            "CREATE TABLE models ("
+            " id TEXT PRIMARY KEY, kind TEXT NOT NULL, file TEXT NOT NULL,"
+            " sha256 TEXT NOT NULL, installed_at TEXT, benchmark TEXT"
+            ") STRICT",
+            # Who wrote a reply (ADR-0013 labels). NULL for rows written before v4 and for
+            # NOVA's own messages.
+            "ALTER TABLE chat_messages ADD COLUMN ai_kind TEXT"
+            " CHECK (ai_kind IS NULL OR ai_kind IN ('local', 'cloud'))",
+            "ALTER TABLE chat_messages ADD COLUMN model TEXT",
         ),
     ),
 )

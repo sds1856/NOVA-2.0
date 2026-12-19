@@ -310,10 +310,111 @@ def test_a_v2_database_gains_chat_history_keeping_its_counts(tmp_path: Path) -> 
 
     db = Storage.open(db_path, backups_dir=tmp_path / "backups")
     try:
-        assert (db.migration.from_version, db.schema_version) == (2, 3)
+        assert (db.migration.from_version, db.schema_version) == (2, LATEST_VERSION)
         assert db.migration.backup is not None
         assert db.get_counter("ai.requests.x", "2026-12-16") == 7
         cid = db.create_conversation("first")
         assert db.list_conversations()[0].id == cid
     finally:
         db.close()
+
+
+def make_v3_database(db_path: Path) -> None:
+    """What every M7 installation has: schema v3 with conversations and messages."""
+    db_path.parent.mkdir(exist_ok=True)
+    conn = autocommit(db_path)
+    migrate(conn, migrations=MIGRATIONS[:3])
+    conn.execute("INSERT INTO usage_counters VALUES ('ai.requests.x', '2026-12-18', 4, 'now')")
+    conn.execute("INSERT INTO conversations VALUES (1, 'Trip plans', 'now', 'now')")
+    conn.executemany(
+        "INSERT INTO chat_messages"
+        " (conversation_id, role, content, provider_id, state, created_at, updated_at)"
+        " VALUES (1, ?, ?, ?, ?, 'now', 'now')",
+        [
+            ("user", "Namaste! Kal ka plan kya hai?", None, "complete"),
+            ("assistant", "Kal aap Jaipur ja rahe hain.", "groq", "complete"),
+            ("nova", "AI is unavailable.", None, "complete"),
+        ],
+    )
+    conn.close()
+
+
+def test_a_v3_database_gains_audit_consent_and_labels_keeping_its_history(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "data" / "nova.db"
+    make_v3_database(db_path)
+
+    db = Storage.open(db_path, backups_dir=tmp_path / "backups")
+    try:
+        assert (db.migration.from_version, db.schema_version) == (3, 4)
+        assert db.migration.backup is not None  # the v3 file was copied first
+        assert db.get_counter("ai.requests.x", "2026-12-18") == 4
+        messages = db.chat_messages(1)
+        assert [m.content for m in messages] == [
+            "Namaste! Kal ka plan kya hai?",
+            "Kal aap Jaipur ja rahe hain.",
+            "AI is unavailable.",
+        ]
+        assert [m.provider_id for m in messages] == [None, "groq", None]
+    finally:
+        db.close()
+
+    conn = autocommit(db_path)
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"audit_log", "consent_grants", "models"} <= tables
+        rows = conn.execute("SELECT ai_kind, model FROM chat_messages ORDER BY id").fetchall()
+        assert rows == [(None, None)] * 3  # old rows are not guessed at
+        # The backup is a real v3 database.
+        backup = sqlite3.connect(next((tmp_path / "backups").iterdir()))
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == 3
+        backup.close()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE chat_messages SET ai_kind = 'remote'",
+        "INSERT INTO audit_log (at, correlation_id, actor, action, target, decision, outcome,"
+        " chain, prev_mac, row_mac) VALUES ('t', 'c', 'a', 'x', 'y', 'd', 'o', 'none', '', '')",
+        "INSERT INTO consent_grants (grant_id, permission, scope, requester, duration,"
+        " granted_at, epoch, signature) VALUES ('g', 'screen', 's', 'r', 'once', 't', 1, 'x')",
+        "INSERT INTO consent_grants (grant_id, permission, scope, requester, duration,"
+        " granted_at, epoch, signature) VALUES ('g', 'screen', 's', 'r', 'session', 't', 1, 'x')",
+        "INSERT INTO audit_log (at) VALUES ('only a time')",
+    ],
+)
+def test_v4_constraints_refuse_invalid_rows(statement: str) -> None:
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    migrate(conn)
+    conn.execute("INSERT INTO conversations VALUES (1, 't', 'now', 'now')")
+    conn.execute(
+        "INSERT INTO chat_messages (conversation_id, role, content, state, created_at,"
+        " updated_at) VALUES (1, 'user', 'hi', 'complete', 'now', 'now')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(statement)
+
+
+def test_v4_accepts_its_own_valid_rows() -> None:
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    migrate(conn)
+    conn.execute(
+        "INSERT INTO audit_log (at, correlation_id, actor, action, target, decision, outcome,"
+        " chain, prev_mac, row_mac) VALUES ('t', 'c', 'user', 'x', 'y', 'd', 'o', 'keyed',"
+        " '', 'ab')"
+    )
+    conn.execute(
+        "INSERT INTO consent_grants (grant_id, permission, scope, requester, duration,"
+        " granted_at, epoch, signature) VALUES ('g', 'screen', 's', 'r', 'until_revoked',"
+        " 't', 1, 'x')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):  # grant ids are unique
+        conn.execute(
+            "INSERT INTO consent_grants (grant_id, permission, scope, requester, duration,"
+            " granted_at, epoch, signature) VALUES ('g', 'screen', 's', 'r', 'until_date',"
+            " 't', 1, 'x')"
+        )

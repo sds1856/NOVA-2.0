@@ -217,3 +217,63 @@ class TestKernelAndModules:
         loaded = load_config(None, environ={f"NOVA_KERNEL__{key.upper()}": value})
         assert not loaded.ok
         assert loaded.settings.kernel == NovaSettings().kernel
+
+
+class TestNoGrantsFromConfig:
+    """ADR-0010 section 4 / plan test S2: configuration never grants a permission."""
+
+    @pytest.mark.parametrize(
+        "toml",
+        [
+            "[privacy]\nconsent = true\n",
+            "[privacy]\npermissions = ['screen', 'microphone']\n",
+            "[ai]\ngrant = 'pc_control.input'\n",
+            "[ui]\ngrants = { screen = 'until_revoked' }\n",
+            "[audit]\nconsent_granted = true\n",
+            "[kernel]\nPermission = 'filesystem.write'\n",
+        ],
+    )
+    def test_grant_like_keys_are_refused_with_a_clear_warning(
+        self, tmp_path: Path, toml: str
+    ) -> None:
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(toml, encoding="utf-8")
+        loaded = load_config(cfg, environ={})
+        assert len(loaded.warnings) == 1
+        assert "permissions are granted only in NOVA's window" in loaded.warnings[0]
+        dumped = repr(loaded.settings.model_dump())
+        for word in ("consent", "grant", "permission"):
+            assert word not in dumped.lower()
+
+    @pytest.mark.parametrize(
+        "toml",
+        [
+            "[modules.chat.options]\npermissions = ['screen']\n",
+            "[modules.chat.options]\nnested = [{ consent = true }]\n",
+            "[modules.chat.options.grant]\nscreen = 'until_revoked'\n",
+        ],
+    )
+    def test_grant_like_module_options_are_errors(self, tmp_path: Path, toml: str) -> None:
+        cfg = tmp_path / "config.toml"
+        cfg.write_text(toml, encoding="utf-8")
+        loaded = load_config(cfg, environ={})
+        assert not loaded.ok
+        assert "permissions are granted only in NOVA's window" in loaded.errors[0]
+        assert loaded.settings.modules == {}
+
+    @pytest.mark.parametrize(
+        "name",
+        ["NOVA_PRIVACY__CONSENT", "NOVA_AI__GRANT", "NOVA_PERMISSIONS", "NOVA_UI__PERMISSIONS"],
+    )
+    def test_grant_like_environment_variables_are_refused(self, name: str) -> None:
+        loaded = load_config(None, environ={name: "screen"})
+        assert any("permissions are granted only in NOVA's window" in w for w in loaded.warnings)
+        assert "screen" not in repr(loaded.settings.model_dump())
+
+    def test_audit_retention_default_and_limits(self, tmp_path: Path) -> None:
+        assert load_config(None, environ={}).settings.audit.keep_days == 180
+        cfg = tmp_path / "config.toml"
+        cfg.write_text("[audit]\nkeep_days = 0\n", encoding="utf-8")
+        assert load_config(cfg, environ={}).settings.audit.keep_days == 0
+        cfg.write_text("[audit]\nkeep_days = -1\n", encoding="utf-8")
+        assert not load_config(cfg, environ={}).ok

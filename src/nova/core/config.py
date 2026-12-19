@@ -31,6 +31,10 @@ ENV_PREFIX = "NOVA_"
 ENV_NESTED_DELIMITER = "__"
 _NON_SETTING_ENV = {"NOVA_HOME"}
 _SECRET_LIKE_KEY = re.compile(r"(?i)(api[_-]?key|secret|token|password|passwd|credential)")
+# Permissions are granted only in NOVA's own window (ADR-0010 section 4): a key that looks
+# like a grant is never accepted from configuration, in any section.
+_GRANT_LIKE_KEY = re.compile(r"(?i)(consent|grant|permission)")
+_GRANT_REFUSED = "permissions are granted only in NOVA's window, never in config"
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
@@ -58,6 +62,14 @@ class HistorySettings(_Section):
     start-up."""
 
     keep_days: int = Field(default=0, ge=0, le=3650)
+
+
+class AuditSettings(_Section):
+    """``[audit]``: the activity log of permission decisions (ADR-0010). ``keep_days`` 0
+    keeps every entry; otherwise older entries are deleted (the deletion itself is
+    recorded)."""
+
+    keep_days: int = Field(default=180, ge=0, le=3650)
 
 
 class ConnectivitySettings(_Section):
@@ -140,20 +152,24 @@ class KernelSettings(_Section):
     worker_threads: int = Field(default=4, ge=1, le=32)
 
 
-def _secret_like_keys(value: object, path: str) -> list[str]:
+def _matching_keys(value: object, path: str, pattern: re.Pattern[str]) -> list[str]:
     found: list[str] = []
     if isinstance(value, Mapping):
         items: Mapping[Any, Any] = value  # pyright: ignore[reportUnknownVariableType]
         for key, item in items.items():
             dotted = f"{path}.{key}"
-            if isinstance(key, str) and _SECRET_LIKE_KEY.search(key):
+            if isinstance(key, str) and pattern.search(key):
                 found.append(dotted)
-            found += _secret_like_keys(item, dotted)
+            found += _matching_keys(item, dotted, pattern)
     elif isinstance(value, list):
         seq: list[Any] = value  # pyright: ignore[reportUnknownVariableType]
         for i, item in enumerate(seq):
-            found += _secret_like_keys(item, f"{path}[{i}]")
+            found += _matching_keys(item, f"{path}[{i}]", pattern)
     return found
+
+
+def _secret_like_keys(value: object, path: str) -> list[str]:
+    return _matching_keys(value, path, _SECRET_LIKE_KEY)
 
 
 class ModuleConfig(_Section):
@@ -169,6 +185,9 @@ class ModuleConfig(_Section):
                 f"secrets must never be put in config ({', '.join(found)}); "
                 "NOVA stores them securely"
             )
+        grants = _matching_keys(value, "options", _GRANT_LIKE_KEY)
+        if grants:
+            raise ValueError(f"{_GRANT_REFUSED} ({', '.join(grants)})")
         return value
 
 
@@ -179,6 +198,7 @@ class NovaSettings(_Section):
     logging: LoggingSettings = LoggingSettings()
     storage: StorageSettings = StorageSettings()
     history: HistorySettings = HistorySettings()
+    audit: AuditSettings = AuditSettings()
     connectivity: ConnectivitySettings = ConnectivitySettings()
     privacy: PrivacySettings = PrivacySettings()
     kernel: KernelSettings = KernelSettings()
@@ -231,6 +251,8 @@ def _strip_unknown(
             msg = f"{origin}: unknown setting '{dotted}' ignored"
             if _SECRET_LIKE_KEY.search(key):
                 msg += " (secrets must never be put in config; NOVA stores them securely)"
+            elif _GRANT_LIKE_KEY.search(key):
+                msg += f" ({_GRANT_REFUSED})"
             warnings.append(msg)
             continue
         annotation = field.annotation

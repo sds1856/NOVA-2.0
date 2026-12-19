@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from nova.core.errors import StorageError
+from nova.core.migrations import LATEST_VERSION
 from nova.core.redaction import Redactor
 from nova.core.storage import MAX_TITLE_CHARS, Storage
 
@@ -137,7 +138,7 @@ def test_history_survives_a_restart(tmp_path: Path) -> None:
     first.close()
     second = Storage.open(path, backups_dir=tmp_path / "b")
     try:
-        assert second.schema_version == 3
+        assert second.schema_version == LATEST_VERSION
         assert [m.content for m in second.chat_messages(cid)] == ["hello"]
     finally:
         second.close()

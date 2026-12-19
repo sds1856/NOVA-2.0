@@ -27,6 +27,13 @@ backups_to_keep = 3
 # not used for 30 days, at start-up.
 keep_days = 0
 
+[audit]
+# NOVA's activity log of permission decisions (who asked, what was decided). It never
+# holds message text or keys. 0 keeps every entry; the default deletes entries older
+# than 180 days, at start-up, and records that it did so. Permissions themselves can
+# never be granted here: only in NOVA's window.
+keep_days = 180
+
 [connectivity]
 enabled = true
 # Hosts to test with a plain TCP connect ("host" or "host:port", default port 443).
