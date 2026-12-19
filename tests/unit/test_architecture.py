@@ -1019,3 +1019,72 @@ def test_foundation_import_detector_flags(snippet: str) -> None:
 )
 def test_executor_detector_flags(snippet: str) -> None:
     assert find_executors(snippet)
+
+
+# ============================================================================ M8.3 resources
+
+PLATFORM = SRC / "platform"
+RESOURCES = PLATFORM / "resources.py"
+# The resource governor reads CPU and memory, nothing else: no network, no processes
+# (those are the Process Supervisor's, M8.4), no secrets, no AI layer, no UI.
+RESOURCES_FORBIDDEN = (*M8_FOUNDATION_FORBIDDEN, "nova.app", "nova.modules")
+PSUTIL_ALLOWED_DIR = PLATFORM
+
+
+def test_the_resource_governor_only_reads_resources() -> None:
+    assert RESOURCES.is_file()
+    offenders = [
+        f"line {line}: {name}"
+        for line, name in resolved_imports(RESOURCES.read_text(encoding="utf-8"), "nova.platform")
+        if _starts(name, RESOURCES_FORBIDDEN)
+    ]
+    assert not offenders, offenders
+
+
+def test_platform_never_imports_secrets_ui_or_the_ai_layer() -> None:
+    forbidden = (
+        "keyring",
+        "nova.core.secret_store",
+        "nova.ai",
+        "nova.ui",
+        "nova.runtime",
+        "nova.modules",
+        "nova.app",
+        "PySide6",
+    )
+    offenders = [
+        f"{path.relative_to(SRC)} line {line}: {name}"
+        for path in python_files(PLATFORM)
+        for line, name in resolved_imports(path.read_text(encoding="utf-8"), "nova.platform")
+        if _starts(name, forbidden)
+    ]
+    assert not offenders, offenders
+
+
+def test_psutil_is_used_only_in_the_platform_package() -> None:
+    offenders = [
+        str(path.relative_to(SRC))
+        for path in python_files(SRC)
+        if PSUTIL_ALLOWED_DIR not in path.parents
+        and any(_starts(m, ("psutil",)) for m in imported_modules(path))
+    ]
+    assert not offenders, offenders
+
+
+def test_psutil_is_the_only_new_runtime_dependency_of_m8() -> None:
+    pyproject = (SRC.parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    deps = pyproject.split("dependencies = [", 1)[1].split("]", 1)[0]
+    names = sorted(
+        re.split(r"[<>=!~ \[]", line.strip().strip('",'), maxsplit=1)[0].lower()
+        for line in deps.splitlines()
+        if line.strip().startswith('"')
+    )
+    assert names == [
+        "httpx",
+        "keyring",
+        "platformdirs",
+        "psutil",
+        "pydantic",
+        "pyside6-essentials",
+        "tzdata",
+    ]
