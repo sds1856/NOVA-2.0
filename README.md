@@ -273,8 +273,8 @@ src/nova/
     loopback.py       free 127.0.0.1 ports and which process listens on one (never sends)
     models.py         Model Manager: reviewed catalogue, per-download consent, resume,
                       SHA-256 check before a file is used, pinned files from a verified zip
-    catalogue.toml    reviewed model and worker files (still empty: entries need the owner's
-                      review of pinned hashes)
+    catalogue.toml    reviewed downloadable files: the two Qwen3 benchmark candidates
+                      (no default chosen); llama-server binary not yet listed
   modules/          features (chat; later voice, memory, vision, PC control)
     builtin.py        the explicit list of built-in modules (no plugins)
   runtime/          Qt-free bridge between core and window:

@@ -38,6 +38,7 @@ from typing import Any
 from nova.ai.providers.chat_completions import local_measured_chat, local_token_count
 from nova.ai.providers.local import LocalServer
 from nova.ai.types import ChatMessage, Role
+from nova.core.errors import NovaError
 from nova.platform.processes import Spawner, verify_pinned
 from nova.platform.resources import PsutilSampler, Sample
 
@@ -175,6 +176,7 @@ async def generate(
         reply = await local_measured_chat(
             session.port, session.key, messages, max_tokens=MAX_TOKENS, seed=SEED
         )
+    check_reply(reply.text, reply.reasoning_chars, prompt.name)
     timings = reply.timings
     return {
         "model": settings.model_id,
@@ -192,8 +194,35 @@ async def generate(
         "loop_lag_max_ms": _round(max(lag.lags_ms, default=0.0)),
         "loop_lag_mean_ms": _round(_mean(lag.lags_ms)),
         **trace.summary(),
+        "reasoning_chars": reply.reasoning_chars,
         "reply": reply.text,
     }
+
+
+class BenchmarkCheckError(NovaError):
+    """A reply that would make the measurements misleading: the run stops."""
+
+
+REASONING_MARKERS = ("<think>", "</think>")  # Qwen3's thinking tags
+
+
+def check_reply(text: str, reasoning_chars: int, prompt_name: str) -> None:
+    """Thinking must be off and every reply must have visible text; otherwise the
+    timings measure hidden reasoning instead of answers. The messages never quote the
+    reply or the reasoning: only counts and the prompt name."""
+    if reasoning_chars:
+        raise BenchmarkCheckError(
+            f"The model sent {reasoning_chars} characters of hidden reasoning for "
+            f"{prompt_name}; thinking must be off, so these timings would be misleading"
+        )
+    lowered = text.lower()
+    if any(marker in lowered for marker in REASONING_MARKERS):
+        raise BenchmarkCheckError(
+            f"The reply for {prompt_name} contains a thinking marker (<think>); "
+            "thinking must be off, so these timings would be misleading"
+        )
+    if not text.strip():
+        raise BenchmarkCheckError(f"The model gave an empty reply for {prompt_name}")
 
 
 def _round(value: float | None, digits: int = 3) -> float | None:

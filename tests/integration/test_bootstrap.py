@@ -328,7 +328,7 @@ class TestResourcesAtStartup:
         assert "This is detection, not a guarantee." in report
         assert "Sampling gap" in report
         assert "DNS gap" in report
-        assert "catalogue      empty (files arrive in M8.5)" in report
+        assert "catalogue      2 reviewed files" in report  # the M8.5 Qwen3 candidates
 
     def test_limits_come_from_config(
         self, nova_home: Path, monkeypatch: pytest.MonkeyPatch

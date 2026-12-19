@@ -6,8 +6,10 @@
   ``idle_unload_s`` without requests (``0``: kept until NOVA stops).
 * **Command line** from a fixed allow-list (:data:`LLAMA_SERVER_OPTIONS`):
   ``--host 127.0.0.1``, a port chosen at random, a fresh per-session key, the pinned
-  model file, the thread count and context size, one slot, and ``--offline``,
-  ``--no-webui`` and ``--no-slots``. Download options never pass the command builder.
+  model file, the thread count and context size, one slot, ``--reasoning off`` (no
+  hidden "thinking" text: it used up the whole reply in the M8.5 tests), and
+  ``--offline``, ``--no-webui`` and ``--no-slots``. Download options never pass the
+  command builder.
 * **Pinned files**: the server, its DLLs and the model are hash-checked by the
   supervisor at every start, so a changed file is refused (S16).
 * **Per-session key** (C2): made here in memory with :mod:`secrets` for each start,
@@ -85,6 +87,7 @@ LLAMA_SERVER_OPTIONS = frozenset(
         "--ctx-size",
         "--parallel",
         "--alias",
+        "--reasoning",
         "--offline",
         "--no-webui",
         "--no-slots",
@@ -176,6 +179,7 @@ def llama_server_options(launch: LocalLaunch) -> list[tuple[str, str | None]]:
         ("--threads", str(settings.threads)),
         ("--ctx-size", str(settings.ctx_size)),
         ("--parallel", "1"),
+        ("--reasoning", "off"),  # hidden thinking: slow on a CPU, and never shown
         ("--offline", None),
         ("--no-webui", None),
         ("--no-slots", None),
@@ -343,6 +347,8 @@ class LocalServer:
                 raise LocalServerError(
                     "The local AI server stopped while loading the model"
                     + (f" ({reason})" if reason else "")
+                    + ". A llama-server build that does not accept NOVA's options, such as"
+                    " --reasoning off, stops this way: use the release in NOVA's catalogue"
                 )
             if owners == {pid} and await self._health(port) == 200:
                 break

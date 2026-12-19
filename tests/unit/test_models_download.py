@@ -141,8 +141,32 @@ class TestCatalogueEntries:
         with pytest.raises(CatalogueError):
             parse_catalogue(one + one)
 
-    def test_the_shipped_catalogue_is_valid_and_empty_until_m8_5(self) -> None:
-        assert load_catalogue() == {}
+    def test_the_shipped_catalogue_lists_only_the_verified_m8_5_models(self) -> None:
+        catalogue = load_catalogue()
+        assert sorted(catalogue) == ["qwen3-1.7b-q8", "qwen3-4b-q4km"]
+        expected = {
+            "qwen3-4b-q4km": (
+                "Qwen3-4B-Q4_K_M.gguf",
+                2497280256,
+                "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+            ),
+            "qwen3-1.7b-q8": (
+                "Qwen3-1.7B-Q8_0.gguf",
+                1834426016,
+                "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a",
+            ),
+        }
+        for entry_id, (name, size, sha) in expected.items():
+            entry = catalogue[entry_id]
+            assert (entry.name, entry.size, entry.sha256) == (name, size, sha)
+            assert entry.kind == "llm"
+            assert entry.licence == "Apache-2.0"
+            assert entry.hosts == {"huggingface.co", "us.aws.cdn.hf.co"}
+            assert entry.url.startswith(f"https://huggingface.co/Qwen/{entry.url.split('/')[4]}/")
+            assert f"/resolve/{entry.revision}/{name}" in entry.url  # pinned, never "main"
+            assert len(entry.revision) == 40
+        # no llama-server binary until its real SHA-256 has been verified
+        assert all(e.kind != "binary" for e in catalogue.values())
 
     def test_an_unknown_schema_is_refused(self) -> None:
         with pytest.raises(CatalogueError, match="schema"):

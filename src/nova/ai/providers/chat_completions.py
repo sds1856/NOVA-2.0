@@ -571,10 +571,10 @@ def _first_choice(event: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return None
 
 
-def _delta_text(choice: Mapping[str, Any]) -> str:
+def _delta_text(choice: Mapping[str, Any], name: str = "content") -> str:
     delta: object = choice.get("delta")
     if isinstance(delta, dict):
-        content = cast(dict[str, object], delta).get("content")
+        content = cast(dict[str, object], delta).get(name)
         if isinstance(content, str):
             return content
     return ""
@@ -657,6 +657,7 @@ class MeasuredReply:
     first_token_s: float | None
     total_s: float
     timings: Mapping[str, float]
+    reasoning_chars: int = 0  # hidden "thinking" text the server sent (should be 0)
 
 
 def _local_client(
@@ -700,6 +701,7 @@ async def local_measured_chat(
     parts: list[str] = []
     timings: dict[str, float] = {}
     first: float | None = None
+    reasoning = 0
     began = clock()
     async with (
         _local_client(port, key, timeout_s, network_backend) as client,
@@ -723,11 +725,12 @@ async def local_measured_chat(
                         timings[name] = float(value)
             choice = _first_choice(event)
             text = _delta_text(choice) if choice is not None else ""
+            reasoning += len(_delta_text(choice, "reasoning_content")) if choice else 0
             if text:
                 if first is None:
                     first = clock() - began
                 parts.append(text)
-    return MeasuredReply("".join(parts), first, clock() - began, timings)
+    return MeasuredReply("".join(parts), first, clock() - began, timings, reasoning)
 
 
 async def local_token_count(

@@ -5,8 +5,17 @@
 # https hosts it may come from (redirect targets included). Changing this file is a
 # reviewed code change.
 #
-# Empty in M8.4 on purpose: the llama-server binary and the models are added in M8.5,
-# each only after its licence and hash have been verified for that exact file.
+# Entries are added only after the licence and the SHA-256 of that exact file have been
+# verified. M8.5 (owner-approved 19 Dec 2026): the two Qwen3 benchmark candidates. Their
+# SHA-256 is Qwen's own published value (Hugging Face LFS metadata at the pinned
+# revision), and a full download of each file was checked against it. The llama-server
+# Windows binary (llama.cpp b13505, win-cpu-x64 zip) is NOT listed yet: it is added only
+# once its real SHA-256 has been verified. Neither model is a default: the owner chooses
+# after the benchmark on their PC.
+#
+# Hugging Face serves model files from its CDN: huggingface.co answers with a redirect
+# to us.aws.cdn.hf.co. A PC that is sent to another CDN host has that download refused
+# (S18); the host is then added here as a reviewed change.
 #
 # Entry format:
 #
@@ -28,4 +37,41 @@
 # restrictions = ""                  # anything the licence limits, shown to the user
 
 schema = 1
-file = []
+
+# ram_mb: model memory after loading plus the growth seen while answering, with a
+# 4096-token context, measured in a Linux container (llama.cpp b13505, CPU, without
+# the AMX weight copy). Not yet measured on Windows.
+
+[[file]]
+id = "qwen3-4b-q4km"
+kind = "llm"
+name = "Qwen3-4B-Q4_K_M.gguf"
+revision = "bc640142c66e1fdd12af0bd68f40445458f3869b"
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/bc640142c66e1fdd12af0bd68f40445458f3869b/LICENSE"
+verified = "2026-12-19"
+verified_by = "Claude Code session (hash and licence checked); owner approved"
+size = 2497280256
+sha256 = "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+ram_mb = 3700
+languages = ["en", "hi"]
+url = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf"
+hosts = ["huggingface.co", "us.aws.cdn.hf.co"]
+restrictions = ""
+
+[[file]]
+id = "qwen3-1.7b-q8"
+kind = "llm"
+name = "Qwen3-1.7B-Q8_0.gguf"
+revision = "90862c4b9d2787eaed51d12237eafdfe7c5f6077"
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/blob/90862c4b9d2787eaed51d12237eafdfe7c5f6077/LICENSE"
+verified = "2026-12-19"
+verified_by = "Claude Code session (hash and licence checked); owner approved"
+size = 1834426016
+sha256 = "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a"
+ram_mb = 2800
+languages = ["en", "hi"]
+url = "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/90862c4b9d2787eaed51d12237eafdfe7c5f6077/Qwen3-1.7B-Q8_0.gguf"
+hosts = ["huggingface.co", "us.aws.cdn.hf.co"]
+restrictions = ""

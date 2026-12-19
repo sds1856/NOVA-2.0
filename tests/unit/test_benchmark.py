@@ -17,8 +17,10 @@ import pytest
 
 from nova.ai.benchmark import (
     PROMPT_FILES,
+    BenchmarkCheckError,
     RunSettings,
     build_report,
+    check_reply,
     load_prompts,
     median_and_range,
     run_benchmark,
@@ -80,10 +82,10 @@ def test_an_empty_prompt_is_refused(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- runs
 
 
-async def run(phase: str, tmp_path: Path, reps: int = 2) -> list[dict[str, Any]]:
+async def run(phase: str, tmp_path: Path, reps: int = 2, **script: object) -> list[dict[str, Any]]:
     tasks = TaskSupervisor()
     supervisor = ProcessSupervisor(tasks, poll_interval_s=0.02)
-    server = server_for(supervisor, tasks, files_for(model_file(tmp_path)))
+    server = server_for(supervisor, tasks, files_for(model_file(tmp_path, **script)))
     settings = RunSettings(ALIAS, phase, reps, 4, 4096)
     try:
         return await run_benchmark(server, load_prompts(PROMPTS), settings, spawner=tasks)
@@ -110,6 +112,7 @@ async def test_a_warm_run_measures_every_prompt(tmp_path: Path) -> None:
     assert first["worker_rss_peak_mb"] is not None
     assert first["loop_lag_max_ms"] is not None
     assert first["reply"] == f"Local reply to 1 message(s) from {ALIAS}"
+    assert first["reasoning_chars"] == 0  # --reasoning off reached the server
     assert "unload_s" in records[-1]
     assert "ram_released_mb" in records[-1]
     assert "load_s" not in first  # a warm run does not measure loading
@@ -128,6 +131,47 @@ async def test_a_cold_run_measures_loading_and_unloading(tmp_path: Path) -> None
 async def test_an_unknown_phase_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="cold or warm"):
         await run("lukewarm", tmp_path)
+
+
+# ---------------------------------------------------------------- reply checks
+
+
+class TestReplyChecks:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Plan: Monday dentist at 10.",
+            "I think a short walk each day helps.",  # the word "think" is normal text
+            "Mujhe lagta hai, think positive!",
+            "Tags like <thinking> or <thought> are not Qwen3's marker.",
+            "मुझे लगता है कि पुदीना अच्छा रहेगा।",
+        ],
+    )
+    def test_normal_answers_pass(self, text: str) -> None:
+        check_reply(text, 0, "short_en")
+
+    @pytest.mark.parametrize(
+        "text",
+        ["<think>\nsecret plan\n</think>\n\nAnswer", "Answer</think>", "<THINK>x"],
+    )
+    def test_thinking_markers_fail_without_quoting_the_reply(self, text: str) -> None:
+        with pytest.raises(BenchmarkCheckError, match="thinking marker") as caught:
+            check_reply(text, 0, "short_en")
+        assert "secret plan" not in str(caught.value)
+        assert "Answer" not in str(caught.value)
+
+    def test_hidden_reasoning_fails_and_is_only_counted(self) -> None:
+        with pytest.raises(BenchmarkCheckError, match="14 characters of hidden reasoning"):
+            check_reply("Answer", 14, "long_en")
+
+    @pytest.mark.parametrize("text", ["", "   \n\t"])
+    def test_an_empty_reply_fails(self, text: str) -> None:
+        with pytest.raises(BenchmarkCheckError, match="empty reply for short_hi"):
+            check_reply(text, 0, "short_hi")
+
+    async def test_a_run_with_thinking_tags_stops(self, tmp_path: Path) -> None:
+        with pytest.raises(BenchmarkCheckError, match="thinking marker"):
+            await run("warm", tmp_path, think_tags=True)
 
 
 # ---------------------------------------------------------------- report
@@ -229,6 +273,27 @@ def test_benchmark_local_appends_records(tmp_path: Path) -> None:
     assert benchmark_report(home, out=stream) == 0
     report = (home / "bench-m8-report.md").read_text(encoding="utf-8")
     assert f"### {ALIAS}, warm, short_hi (threads 4, ctx 4096)" in report
+
+
+def test_a_failed_check_stops_the_run_and_records_nothing(tmp_path: Path) -> None:
+    home = tmp_path / "bench-m8"
+    home.mkdir()
+    out = home / "bench-fake.json"
+    options = BenchOptions(ALIAS, "warm", 4, 4096, 1, PROMPTS, out)
+    stream = io.StringIO()
+    code = benchmark_local(
+        services(home),
+        options,
+        environ={"NOVA_HOME": str(home)},
+        out=stream,
+        files=files_for(model_file(tmp_path, think_tags=True)),
+        server_factory=server_for,
+    )
+    assert code != 0
+    assert "The benchmark stopped" in stream.getvalue()
+    assert "thinking marker" in stream.getvalue()
+    assert "hmm" not in stream.getvalue()  # the reasoning text is never shown
+    assert not out.exists()
 
 
 def test_benchmark_local_refuses_outside_the_bench_folder(tmp_path: Path) -> None:

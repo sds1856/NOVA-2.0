@@ -9,8 +9,13 @@ It reads the same options NOVA gives the real server, binds only ``--host``/``--
 * ``POST /v1/chat/completions`` streams a short reply; ``GET /v1/models`` lists the
   ``--alias``; ``POST /tokenize`` returns one token per UTF-8 byte.
 
+Like llama-server, it "thinks" unless started with ``--reasoning off``: the reply then
+is hidden reasoning (``reasoning_content``) and no visible text.
+
 The "model" file named by ``--model`` is JSON that scripts the run:
-``load_delay_s``, ``exit_at_start`` (exit code before binding), ``max_life_s``.
+``load_delay_s``, ``exit_at_start`` (exit code before binding), ``max_life_s``,
+``unknown_options`` (comma-separated options this "older build" rejects, exiting 1
+as llama-server does), ``think_tags`` (the model writes ``<think>`` into its visible reply anyway).
 It never contacts anything: it only listens on 127.0.0.1.
 """
 
@@ -35,6 +40,14 @@ KEY = option("--api-key")
 ALIAS = option("--alias")
 with open(option("--model"), encoding="utf-8") as handle:
     SCRIPT: dict[str, object] = json.load(handle)
+
+REJECTED = str(SCRIPT.get("unknown_options", "")).split(",")  # e.g. "--reasoning"
+for unknown in REJECTED:
+    if unknown and unknown in ARGS:
+        print(f"error: invalid argument: {unknown}", file=sys.stderr)
+        sys.exit(1)
+
+THINKING = "--reasoning" not in ARGS or option("--reasoning") != "off"
 
 if SCRIPT.get("exit_at_start"):
     sys.exit(int(str(SCRIPT["exit_at_start"])))
@@ -89,8 +102,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for part in ("Local ", f"reply to {count} message(s) from {ALIAS}"):
-            event = {"choices": [{"delta": {"content": part}}]}
+        if THINKING:  # the whole budget goes to hidden reasoning, as seen with Qwen3
+            parts: tuple[tuple[str, str], ...] = (("reasoning_content", "Okay, the user"),)
+        else:
+            reply = f"reply to {count} message(s) from {ALIAS}"
+            parts = (("content", "Local "), ("content", reply))
+            if SCRIPT.get("think_tags"):
+                parts = (("content", "<think>\nhmm\n</think>\n\n"), *parts)
+        for name, part in parts:
+            event = {"choices": [{"delta": {name: part}}]}
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
         prompt_n = sum(len(str(m.get("content", "")).encode()) for m in body.get("messages", []))
         done: dict[str, object] = {

@@ -20,7 +20,7 @@ import psutil
 import pytest
 
 from nova.ai.errors import NoProviderAvailableError, ProviderUnavailableError
-from nova.ai.providers.chat_completions import ChatCompletionsProvider
+from nova.ai.providers.chat_completions import ChatCompletionsProvider, local_measured_chat
 from nova.ai.providers.local import (
     LLAMA_SERVER_OPTIONS,
     WORKER_NAME,
@@ -70,11 +70,11 @@ PYTHON = real_python()
 PYTHON_PIN = PinnedFile(PYTHON, file_sha256(PYTHON))
 
 
-def fake_spec(launch: LocalLaunch) -> WorkerSpec:
+def fake_spec(launch: LocalLaunch, *, drop: frozenset[str] = frozenset()) -> WorkerSpec:
     """The real option list, run by Python with the fake server script in front."""
+    options = [o for o in llama_server_options(launch) if o[0] not in drop]
     command = build_command(
-        LLAMA_SERVER_OPTIONS | {"-I", "-c"},
-        [("-I", None), ("-c", RUNNER), *llama_server_options(launch)],
+        LLAMA_SERVER_OPTIONS | {"-I", "-c"}, [("-I", None), ("-c", RUNNER), *options]
     )
     return WorkerSpec(
         WORKER_NAME,
@@ -192,6 +192,7 @@ class TestCommandAndKey:
         assert args[args.index("--parallel") + 1] == "1"
         for flag in ("--offline", "--no-webui", "--no-slots"):
             assert flag in args
+        assert args[args.index("--reasoning") + 1] == "off"  # no hidden thinking
         assert "--connect" not in args  # llama.cpp's peer-to-peer tunnel: never
         assert spec.restart_limit == 0  # never restarted with the same key and port
         assert launch.files.model in spec.support_files  # hash-checked at every start
@@ -234,6 +235,45 @@ class TestCommandAndKey:
 
 
 # ---------------------------------------------------------------- lifecycle
+
+
+class TestThinkingOff:
+    """The fake server thinks unless started with ``--reasoning off``, like
+    llama-server with Qwen3, so these tests show that NOVA's launch applies it."""
+
+    async def measure(self, server: LocalServer) -> tuple[str, int]:
+        session = await server.ensure()
+        reply = await local_measured_chat(
+            session.port, session.key, [ChatMessage(Role.USER, "hi")], max_tokens=8, seed=1
+        )
+        return reply.text, reply.reasoning_chars
+
+    async def test_nova_starts_the_server_with_thinking_off(self, rig: Rig) -> None:
+        text, reasoning = await self.measure(rig.server())
+        assert text == f"Local reply to 1 message(s) from {ALIAS}"
+        assert reasoning == 0
+
+    async def test_without_the_option_the_model_only_thinks(self, rig: Rig) -> None:
+        def without_reasoning_off(launch: LocalLaunch) -> WorkerSpec:
+            return fake_spec(launch, drop=frozenset({"--reasoning"}))
+
+        server = LocalServer(
+            rig.supervisor,
+            files_for(model_file(rig.tmp_path)),
+            LocalServerSettings(start_timeout_s=20, idle_unload_s=0),
+            spawner=rig.tasks,
+            spec_factory=without_reasoning_off,
+            poll_s=0.05,
+        )
+        rig.servers.append(server)
+        text, reasoning = await self.measure(server)
+        assert text == ""  # what NOVA would show: nothing
+        assert reasoning > 0
+
+    async def test_a_build_that_rejects_the_option_fails_clearly(self, rig: Rig) -> None:
+        server = rig.server(model=model_file(rig.tmp_path, unknown_options="--reasoning"))
+        with pytest.raises(ProviderUnavailableError, match="--reasoning off"):
+            await ask(LocalProvider(server))
 
 
 class TestLifecycle:
