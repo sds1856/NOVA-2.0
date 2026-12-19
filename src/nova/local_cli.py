@@ -33,6 +33,7 @@ from nova.runtime.loop import run_event_loop
 BENCH_FOLDER_NAME = "bench-m8"
 REPORT_NAME = "bench-m8-report.md"
 CONDITIONS_NAME = "conditions.json"
+INCOMPLETE_NAME = "INCOMPLETE.txt"  # written by bench-m8.ps1 when a run fails
 SERVER_EXE = "llama-server.exe"
 
 EXIT_OK = 0
@@ -220,6 +221,13 @@ def benchmark_local(
 
 
 def benchmark_report(folder: Path, *, out: TextIO) -> int:
+    if (folder / INCOMPLETE_NAME).exists():
+        print(
+            f"{folder} holds {INCOMPLETE_NAME}: a benchmark run failed there, so no report "
+            "is made from its incomplete results",
+            file=out,
+        )
+        return EXIT_FAILED
     records: list[Record] = []
     for path in sorted(folder.glob("bench-*.json")):
         records.extend(json.loads(path.read_text(encoding="utf-8")))

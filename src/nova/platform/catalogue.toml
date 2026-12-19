@@ -59,6 +59,12 @@ url = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd
 hosts = ["huggingface.co", "us.aws.cdn.hf.co"]
 restrictions = ""
 
+# Qwen3-1.7B is Q8_0, not the Q4_K_M the M8 plan names, for one documented reason: the
+# official repository Qwen/Qwen3-1.7B-GGUF (revision 90862c4b) publishes only a Q8_0
+# file. A Q4_K_M exists only from third parties (ggml-org, unsloth, bartowski,
+# lmstudio-community). The owner approved Q8_0 as the benchmark candidate on 19 Dec 2026
+# and asked for this reason to be recorded; switching to a third-party Q4_K_M is an open
+# decision of the owner's (plan section 8), not made here.
 [[file]]
 id = "qwen3-1.7b-q8"
 kind = "llm"

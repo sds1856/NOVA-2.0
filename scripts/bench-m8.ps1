@@ -16,6 +16,12 @@
                       8192 (for the long prompt); one comparison with threads 8
     5  report         bench-m8-report.md and the JSON records, in the results folder
 
+  If any download or run fails, the script stops at once with exit code 1, writes
+  INCOMPLETE.txt into the results folder, and makes no report; NOVA also refuses to
+  build a report from a folder that holds INCOMPLETE.txt. Every run appends its records
+  to bench-<model>.json in a new results-<date-time> folder, so repeated cold and warm
+  runs are all kept and an earlier session is never overwritten.
+
   Safety:
   - Everything is under -Root (default C:\nova-verify\bench-m8). NOVA_HOME points there
     for every NOVA this script starts; %LOCALAPPDATA%\NOVA is never opened. NOVA itself
@@ -131,7 +137,13 @@ function Invoke-Run([string]$Model, [string]$Phase, [int]$Threads, [int]$Ctx, [i
         "--bench-threads", "$Threads", "--bench-ctx", "$Ctx", "--bench-reps", "$Reps",
         "--bench-prompts", $prompts, "--bench-out", $out
     )
-    if ($code -ne 0) { Write-Host "Run failed: $Model $Phase threads $Threads ctx $Ctx" }
+    if ($code -ne 0) {
+        $what = "$Model $Phase threads $Threads ctx $Ctx"
+        "Stopped: the run '$what' failed (exit code $code). No report was made." |
+            Set-Content -Encoding UTF8 (Join-Path $results "INCOMPLETE.txt")
+        Write-Host "Run failed: $what. Stopping; no report is made from incomplete results."
+        exit 1
+    }
     Start-Sleep -Seconds 10
 }
 

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -319,6 +321,95 @@ def test_benchmark_report_needs_records(tmp_path: Path) -> None:
     stream = io.StringIO()
     assert benchmark_report(tmp_path, out=stream) == 1
     assert "No benchmark records" in stream.getvalue()
+
+
+def test_a_folder_with_a_failed_run_gets_no_report(tmp_path: Path) -> None:
+    (tmp_path / "bench-m.json").write_text(json.dumps([_record("m", "short_en", 1, 9.0)]))
+    (tmp_path / "INCOMPLETE.txt").write_text("Stopped: the run 'm warm' failed.")
+    stream = io.StringIO()
+    assert benchmark_report(tmp_path, out=stream) == 1
+    assert "INCOMPLETE.txt" in stream.getvalue()
+    assert not (tmp_path / "bench-m8-report.md").exists()
+
+
+# ---------------------------------------------------------------- bench-m8.ps1
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "bench-m8.ps1"
+POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
+
+# Runs the script's own Invoke-Run function with NOVA replaced by a stub that returns
+# the given exit code (Start-Sleep is stubbed too), then says whether it carried on.
+HARNESS = r"""
+param([string]$Script, [int]$Code, [string]$Results)
+$ErrorActionPreference = "Stop"
+$tokens = $null; $errors = $null
+$parser = [System.Management.Automation.Language.Parser]
+$ast = $parser::ParseFile($Script, [ref]$tokens, [ref]$errors)
+$fnType = [System.Management.Automation.Language.FunctionDefinitionAst]
+$isRun = { param($n) $n -is $fnType -and $n.Name -eq "Invoke-Run" }
+$fn = $ast.FindAll($isRun, $true) | Select-Object -First 1
+function Invoke-Nova([string[]]$Arguments) { return $Code }
+function Start-Sleep { param($Seconds) }
+$results = $Results
+. ([scriptblock]::Create($fn.Extent.Text))
+Invoke-Run "qwen3-4b-q4km" "warm" 4 4096 5
+Write-Host "CONTINUED"
+exit 0
+"""
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="needs PowerShell (pwsh or powershell)")
+@pytest.mark.parametrize(("code", "stops"), [(1, True), (0, False)])
+def test_the_bench_script_stops_at_the_first_failed_run(
+    tmp_path: Path, code: int, stops: bool
+) -> None:
+    harness = tmp_path / "harness.ps1"
+    harness.write_text(HARNESS, encoding="utf-8")
+    results = tmp_path / "results"
+    results.mkdir()
+    done = subprocess.run(  # noqa: S603 - PowerShell running the repository's own script
+        [
+            str(POWERSHELL),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(harness),
+            "-Script",
+            str(SCRIPT),
+            "-Code",
+            str(code),
+            "-Results",
+            str(results),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    marker = results / "INCOMPLETE.txt"
+    if stops:
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert "CONTINUED" not in done.stdout
+        assert marker.exists()
+        assert "qwen3-4b-q4km warm threads 4 ctx 4096" in marker.read_text(encoding="utf-8-sig")
+    else:
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "CONTINUED" in done.stdout
+        assert not marker.exists()
+
+
+def test_the_bench_script_makes_no_report_after_a_failure() -> None:
+    text = SCRIPT.read_text(encoding="ascii")
+    report_at = text.index("Step 5: report")
+    runs_at = text.index("function Invoke-Run")
+    assert runs_at < report_at
+    run_fn = text[runs_at : text.index("Start-Sleep -Seconds 10", runs_at)]
+    assert "exit 1" in run_fn
+    assert "INCOMPLETE.txt" in run_fn
+    assert 'Download of $id did not complete; stopping."; exit 1' in text
+    assert "results-$stamp" in text  # a new folder each session: nothing overwritten
 
 
 # ---------------------------------------------------------------- downloads from the console

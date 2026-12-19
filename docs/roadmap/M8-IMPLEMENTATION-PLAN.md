@@ -316,6 +316,7 @@ the 1.7B model or with no local model.
 | Hardware and OS | CPU model, core and thread count, RAM size, Windows edition and build (read locally; the shareable copy is redacted) |
 | llama.cpp | release tag and SHA-256 of `llama-server.exe` |
 | Models | Qwen3-1.7B and Qwen3-4B, Q4_K_M GGUF: repository, **revision**, file name, SHA-256 and licence |
+| Models: open point (19 Dec 2026) | Qwen publishes **no Q4_K_M for Qwen3-1.7B**: its official repository has only Q8_0. The catalogue lists the official Qwen3-4B Q4_K_M and Qwen3-1.7B Q8_0, which the owner approved as the candidates, with this deviation documented. Matching Q4_K_M for both would need a third-party 1.7B file; that choice is the owner's and is not made yet |
 | Prompts | committed files `tests/fixtures/bench/short_en.txt` (about 200 tokens), `long_en.txt` (about 2 000 tokens), `short_hi.txt` (Hindi), `short_hinglish.txt`; token counts measured with the model's tokenizer and reported |
 | Generation | `temperature 0`, fixed seed, `max_tokens 256`, `ctx-size 4096` (also 8192 for the long prompt), default batch size (recorded) |
 | Threads | `--threads 4` (main); one comparison run with 8 |
