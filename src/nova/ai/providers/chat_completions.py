@@ -18,6 +18,13 @@ What the adapter guarantees:
 A fresh HTTP client is used per request. A desktop assistant sends a few requests a
 minute, so the cost of a new TLS connection is small, and nothing has to be cleaned up
 across event loops or when NOVA stops.
+
+**Local endpoints** (M8.5, plan finding C1) speak the same API to NOVA's own
+``llama-server`` on this PC. Their URL must be exactly ``http://127.0.0.1:<port>`` with a
+decimal port 1024-65535 (:func:`local_port`); host names (even ``localhost``), other
+addresses, IPv6, user parts, paths, queries and encodings are refused. Local requests
+ignore proxy settings, never follow redirects, and check the **real peer address** of
+each new connection before anything is sent (:class:`PeerCheckedTransport`).
 """
 
 from __future__ import annotations
@@ -25,13 +32,15 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any, Protocol, cast
 
+import httpcore
 import httpx
 
 from nova import __version__
@@ -72,20 +81,202 @@ class RevealableKey(Protocol):
 
 KeySource = Callable[[], RevealableKey | None]
 
+LOCAL_HOST = "127.0.0.1"
+LOCAL_API_ROOT = "/v1"  # llama-server's OpenAI-compatible routes
+_LOCAL_URL = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{3,4})")
+
+
+def local_port(url: str) -> int:
+    """The port of a valid local endpoint URL; raises ``ValueError`` for anything else.
+
+    The whole text must match ``http://127.0.0.1:<port>`` character for character, so
+    host names, other loopback or LAN addresses, ``0.0.0.0``, IPv6, ``user@`` parts,
+    paths (even ``/``), queries, fragments, percent-encoding and non-ASCII look-alikes
+    all fail the same way.
+    """
+    found = _LOCAL_URL.fullmatch(url) if url.isascii() else None
+    port = int(found.group(1)) if found else 0
+    if not 1024 <= port <= 65535:
+        raise ValueError("a local endpoint must be exactly http://127.0.0.1:<port 1024-65535>")
+    return port
+
+
+def local_url(port: int) -> str:
+    url = f"http://{LOCAL_HOST}:{port}"
+    local_port(url)
+    return url
+
 
 @dataclass(frozen=True, slots=True)
 class Endpoint:
     """Everything that differs between services (see ``presets``)."""
 
-    base_url: str  # https only, without a trailing slash
+    base_url: str  # cloud: https, without a trailing slash; local: see local_port()
     default_model: str
     model_rule: Callable[[str], str | None] = lambda _model: None  # None: allowed
     key_hint: str = ""  # where the user gets a free key (shown when a key is missing)
     max_context_tokens: int = 8192
+    kind: ProviderKind = ProviderKind.CLOUD
 
     def __post_init__(self) -> None:
-        if not self.base_url.startswith("https://") or self.base_url.endswith("/"):
+        if self.kind is ProviderKind.LOCAL:
+            local_port(self.base_url)
+        elif not self.base_url.startswith("https://") or self.base_url.endswith("/"):
             raise ValueError("base_url must be https:// and must not end with '/'")
+
+    @property
+    def client_base(self) -> str:
+        if self.kind is ProviderKind.LOCAL:
+            return self.base_url + LOCAL_API_ROOT
+        return self.base_url
+
+
+# ---------------------------------------------------------------- local peer check
+
+
+class LocalPeerError(httpx.ConnectError):
+    """A local connection did not reach 127.0.0.1 on the expected port."""
+
+
+class _PeerMismatch(httpcore.ConnectError):
+    pass
+
+
+class _CheckedBackend(httpcore.AsyncNetworkBackend):
+    """Opens connections through ``inner`` and refuses any whose real peer address is
+    not ``127.0.0.1:<port>``. Runs before the request line or body is written."""
+
+    def __init__(self, inner: httpcore.AsyncNetworkBackend, port: int) -> None:
+        self._inner = inner
+        self._port = port
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.AsyncNetworkStream:
+        if host != LOCAL_HOST or port != self._port:
+            raise _PeerMismatch("refused: not NOVA's local server address")
+        stream = await self._inner.connect_tcp(
+            host, port, timeout=timeout, local_address=local_address, socket_options=socket_options
+        )
+        peer: object = stream.get_extra_info("server_addr")
+        if not (isinstance(peer, tuple) and tuple(peer[:2]) == (LOCAL_HOST, self._port)):  # pyright: ignore[reportUnknownArgumentType]
+            await stream.aclose()
+            raise _PeerMismatch("refused: the connection reached another address")
+        return stream
+
+    async def connect_unix_socket(
+        self, path: str, timeout: float | None = None, socket_options: Any = None
+    ) -> httpcore.AsyncNetworkStream:
+        raise _PeerMismatch("refused: local AI never uses other socket types")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+_HTTPCORE_ERRORS: tuple[tuple[type[Exception], type[httpx.HTTPError]], ...] = (
+    (_PeerMismatch, LocalPeerError),
+    (httpcore.ConnectTimeout, httpx.ConnectTimeout),
+    (httpcore.ReadTimeout, httpx.ReadTimeout),
+    (httpcore.WriteTimeout, httpx.WriteTimeout),
+    (httpcore.PoolTimeout, httpx.PoolTimeout),
+    (httpcore.ConnectError, httpx.ConnectError),
+    (httpcore.ReadError, httpx.ReadError),
+    (httpcore.WriteError, httpx.WriteError),
+    (httpcore.RemoteProtocolError, httpx.RemoteProtocolError),
+    (httpcore.LocalProtocolError, httpx.LocalProtocolError),
+    (httpcore.UnsupportedProtocol, httpx.UnsupportedProtocol),
+    (httpcore.ProxyError, httpx.ProxyError),
+    (httpcore.TimeoutException, httpx.TimeoutException),
+    (httpcore.NetworkError, httpx.NetworkError),
+    (httpcore.ProtocolError, httpx.ProtocolError),
+)
+
+
+def _mapped(exc: Exception) -> Exception:
+    for source, target in _HTTPCORE_ERRORS:
+        if isinstance(exc, source):
+            return target(str(exc))
+    return exc
+
+
+class _LocalResponseStream(httpx.AsyncByteStream):
+    def __init__(self, inner: AsyncIterable[bytes]) -> None:
+        self._inner = inner
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        try:
+            async for part in self._inner:
+                yield part
+        except httpcore.TimeoutException as exc:
+            raise _mapped(exc) from exc
+        except (httpcore.NetworkError, httpcore.ProtocolError) as exc:
+            raise _mapped(exc) from exc
+
+    async def aclose(self) -> None:
+        close = getattr(self._inner, "aclose", None)
+        if close is not None:
+            await close()
+
+
+def _default_backend() -> httpcore.AsyncNetworkBackend:
+    # httpcore types AnyIOBackend loosely (it has a fallback stub); it is a real backend.
+    return cast(httpcore.AsyncNetworkBackend, httpcore.AnyIOBackend())
+
+
+class PeerCheckedTransport(httpx.AsyncBaseTransport):
+    """The transport for local requests: plain HTTP to ``127.0.0.1:<port>`` only, no
+    proxy, and a peer-address check on every new connection (C1)."""
+
+    def __init__(self, port: int, backend: httpcore.AsyncNetworkBackend | None = None) -> None:
+        local_url(port)
+        self._pool = httpcore.AsyncConnectionPool(
+            network_backend=_CheckedBackend(backend or _default_backend(), port),
+            max_connections=4,
+            retries=0,
+        )
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.scheme != "http":
+            raise LocalPeerError("refused: local AI uses plain http to 127.0.0.1 only")
+        stream = request.stream
+        if not isinstance(stream, httpx.AsyncByteStream):
+            raise TypeError("a local request needs an async body")
+        core_request = httpcore.Request(
+            method=request.method,
+            url=httpcore.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
+            headers=request.headers.raw,
+            content=stream,
+            extensions=request.extensions,
+        )
+        try:
+            response = await self._pool.handle_async_request(core_request)
+        except Exception as exc:
+            mapped = _mapped(exc)
+            if mapped is exc:
+                raise
+            raise mapped from exc
+        body = response.stream
+        if not isinstance(body, AsyncIterable):
+            raise TypeError("a local response needs an async body")
+        return httpx.Response(
+            status_code=response.status,
+            headers=response.headers,
+            stream=_LocalResponseStream(body),
+            extensions=dict(cast(Mapping[str, Any], response.extensions)),  # pyright: ignore[reportUnknownMemberType]
+        )
+
+    async def aclose(self) -> None:
+        await self._pool.aclose()
 
 
 class ChatCompletionsProvider(AIProvider):
@@ -100,11 +291,12 @@ class ChatCompletionsProvider(AIProvider):
         connect_timeout_s: float = CONNECT_TIMEOUT_S,
         read_timeout_s: float = READ_TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,  # tests only
+        network_backend: httpcore.AsyncNetworkBackend | None = None,  # local; tests only
     ) -> None:
         super().__init__(
             provider_id,
             display_name=display_name,
-            kind=ProviderKind.CLOUD,
+            kind=endpoint.kind,
             capabilities=Capabilities(max_context_tokens=endpoint.max_context_tokens),
         )
         self._endpoint = endpoint
@@ -117,6 +309,7 @@ class ChatCompletionsProvider(AIProvider):
             connect=connect_timeout_s, read=read_timeout_s, write=connect_timeout_s, pool=5.0
         )
         self._transport = transport
+        self._network_backend = network_backend
         self._key_checked_at: float | None = None
         self._key_saved = False
 
@@ -146,8 +339,20 @@ class ChatCompletionsProvider(AIProvider):
         return {"Authorization": f"Bearer {key.reveal_for_request()}"}
 
     def _client(self) -> httpx.AsyncClient:
+        if self._endpoint.kind is ProviderKind.LOCAL:
+            transport = self._transport or PeerCheckedTransport(
+                local_port(self._endpoint.base_url), self._network_backend
+            )
+            return httpx.AsyncClient(
+                base_url=self._endpoint.client_base,
+                timeout=self._timeout,
+                transport=transport,
+                headers={"User-Agent": USER_AGENT},
+                follow_redirects=False,
+                trust_env=False,  # no proxy may stand between NOVA and its own server
+            )
         return httpx.AsyncClient(
-            base_url=self._endpoint.base_url,
+            base_url=self._endpoint.client_base,
             timeout=self._timeout,
             transport=self._transport,
             headers={"User-Agent": USER_AGENT},
@@ -278,6 +483,22 @@ class ChatCompletionsProvider(AIProvider):
     def _transport_error(self, exc: httpx.HTTPError) -> AIError:
         log.warning("AI provider %s: connection problem (%s)", self.id, type(exc).__name__)
         name = self.display_name
+        if self._endpoint.kind is ProviderKind.LOCAL:
+            # Never "offline": the local server does not depend on the internet.
+            if isinstance(exc, LocalPeerError):
+                log.error("AI provider %s: local peer check failed; nothing was sent", self.id)
+                return ProviderUnavailableError(
+                    f"{name}: the connection did not reach NOVA's own local server, so "
+                    "nothing was sent",
+                    provider_id=self.id,
+                )
+            if isinstance(exc, httpx.TimeoutException) and not isinstance(
+                exc, httpx.ConnectTimeout
+            ):
+                return ProviderUnavailableError(
+                    f"{name} did not answer in time", provider_id=self.id
+                )
+            return ProviderUnavailableError(f"{name} is not reachable", provider_id=self.id)
         if isinstance(exc, httpx.ConnectTimeout | httpx.ConnectError):
             return NetworkOfflineError(f"Could not connect to {name}", provider_id=self.id)
         if isinstance(exc, httpx.TimeoutException):
