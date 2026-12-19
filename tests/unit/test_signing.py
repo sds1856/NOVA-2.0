@@ -22,6 +22,7 @@ from nova.core.integrity import (
     PURPOSE_CONSENT_GRANT,
     SIGNING_PURPOSES,
     Signer,
+    marker_name,
     signing_message,
 )
 from nova.core.secret_store import (
@@ -36,6 +37,9 @@ from tests.fakes import MemoryKeyring
 KNOWN_KEY_HEX = "5a" * 16 + "c3" * 16
 KNOWN_KEY = bytes.fromhex(KNOWN_KEY_HEX)
 KEY_SERVICE = (f"{SERVICE_PREFIX}/nova/integrity-key", "nova")
+INSTANCE = "0b6f6c7e-3a1d-4c55-9a51-1f0e2d3c4b5a"
+EPOCH = marker_name(MARKER_CONSENT_EPOCH, INSTANCE)
+HEAD = marker_name(MARKER_AUDIT_HEAD, INSTANCE)
 DATA = b"grant|filesystem.read|C:/Users/me/Documents|until_revoked|epoch=3"
 
 
@@ -145,9 +149,9 @@ class TestFailClosed:
             store.sign(PURPOSE_CONSENT_GRANT, DATA)
         assert store.verify(PURPOSE_CONSENT_GRANT, DATA, b"\0" * 32) is False
         with pytest.raises(SecretStoreUnavailableError):
-            store.read_marker(MARKER_CONSENT_EPOCH)
+            store.read_marker(EPOCH)
         with pytest.raises(SecretStoreUnavailableError):
-            store.write_marker(MARKER_CONSENT_EPOCH, "1")
+            store.write_marker(EPOCH, "1")
 
     def test_deleted_key_invalidates_every_signature(
         self, store: KeyringSecretStore, backend: MemoryKeyring
@@ -245,13 +249,24 @@ class TestKeyNeverExposed:
 
 class TestMarkers:
     def test_round_trip(self, store: KeyringSecretStore) -> None:
-        assert store.read_marker(MARKER_CONSENT_EPOCH) is None
-        store.write_marker(MARKER_CONSENT_EPOCH, "7:abcdef")
-        store.write_marker(MARKER_AUDIT_HEAD, "42:00ff")
-        assert store.read_marker(MARKER_CONSENT_EPOCH) == "7:abcdef"
-        assert store.read_marker(MARKER_AUDIT_HEAD) == "42:00ff"
+        assert store.read_marker(EPOCH) is None
+        store.write_marker(EPOCH, "7:abcdef")
+        store.write_marker(HEAD, "42:00ff")
+        assert store.read_marker(EPOCH) == "7:abcdef"
+        assert store.read_marker(HEAD) == "42:00ff"
 
-    @pytest.mark.parametrize("name", ["", "consent", "nova/integrity-key", "../x"])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "",
+            "consent",
+            "nova/integrity-key",
+            "../x",
+            "audit.head",
+            "audit.head@",
+            "audit.head@../x",
+        ],
+    )
     def test_unknown_marker_is_refused(self, store: KeyringSecretStore, name: str) -> None:
         with pytest.raises(ValueError, match="unknown integrity marker"):
             store.read_marker(name)
@@ -261,13 +276,20 @@ class TestMarkers:
     @pytest.mark.parametrize("value", ["", "a b", "x" * 257, "é", "1\n2"])
     def test_marker_values_are_short_ascii(self, store: KeyringSecretStore, value: str) -> None:
         with pytest.raises(ValueError, match="short ASCII"):
-            store.write_marker(MARKER_AUDIT_HEAD, value)
+            store.write_marker(HEAD, value)
 
     def test_backend_failure_is_reported(
         self, store: KeyringSecretStore, backend: MemoryKeyring
     ) -> None:
         backend.fail_with = RuntimeError("busy")
         with pytest.raises(SecretStoreError):
-            store.read_marker(MARKER_AUDIT_HEAD)
+            store.read_marker(HEAD)
         with pytest.raises(SecretStoreError):
-            store.write_marker(MARKER_AUDIT_HEAD, "1:ab")
+            store.write_marker(HEAD, "1:ab")
+
+
+def test_markers_of_two_installations_are_separate(store: KeyringSecretStore) -> None:
+    other = marker_name(MARKER_AUDIT_HEAD, "9c1d2e3f-0000-4000-8000-000000000001")
+    store.write_marker(HEAD, "5:aa")
+    store.write_marker(other, "1:bb")
+    assert (store.read_marker(HEAD), store.read_marker(other)) == ("5:aa", "1:bb")

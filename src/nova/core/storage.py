@@ -16,7 +16,7 @@ import logging
 import re
 import sqlite3
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -548,6 +548,150 @@ class Storage:
                 " WHERE state = 'streaming'",
                 (utc_now(),),
             ).rowcount
+
+    # ------------------------------------------------------------ audit log (M8)
+
+    def append_audit(
+        self,
+        fields: AuditFields,
+        chain: str,
+        mac: Callable[[int, str, str | None], str],
+        *,
+        delete_before_id: int | None = None,
+    ) -> AuditRow:
+        """Append one audit row, chained to the newest row, in a single transaction.
+
+        ``mac(new_id, prev_mac, prev_chain)`` computes the new row's MAC (``prev_chain``
+        is None for the first row). If it raises (for example signing is unavailable)
+        nothing is written. ``delete_before_id`` removes older
+        rows in the same transaction (retention), so the pruning record and the deletion
+        are never separated.
+        """
+        for text in fields:
+            if self._redactor.contains_secret(text):
+                raise StorageError(
+                    "Refusing to store an audit entry that contains a secret",
+                    detail="audit entries hold names and decisions, never keys",
+                )
+        with self._transaction() as conn:
+            last = conn.execute(
+                "SELECT id, row_mac, chain FROM audit_log ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            new_id = 1 if last is None else int(last[0]) + 1
+            prev_mac = "" if last is None else str(last[1])
+            row_mac = mac(new_id, prev_mac, None if last is None else str(last[2]))
+            if delete_before_id is not None:
+                conn.execute("DELETE FROM audit_log WHERE id < ?", (delete_before_id,))
+            conn.execute(
+                "INSERT INTO audit_log (id, at, correlation_id, actor, action, target,"
+                " decision, outcome, chain, prev_mac, row_mac)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_id, *fields, chain, prev_mac, row_mac),
+            )
+        return AuditRow(new_id, *fields, chain, prev_mac, row_mac)
+
+    def audit_rows(self, after_id: int = 0, limit: int = 1000) -> list[AuditRow]:
+        """Audit rows with ``id > after_id``, oldest first."""
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT id, at, correlation_id, actor, action, target, decision, outcome,"
+                " chain, prev_mac, row_mac FROM audit_log WHERE id > ? ORDER BY id LIMIT ?",
+                (after_id, limit),
+            ).fetchall()
+        return [AuditRow(int(r[0]), *(str(v) for v in r[1:])) for r in rows]
+
+    def audit_head(self) -> AuditRow | None:
+        with self._reading() as conn:
+            row = conn.execute(
+                "SELECT id, at, correlation_id, actor, action, target, decision, outcome,"
+                " chain, prev_mac, row_mac FROM audit_log ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else AuditRow(int(row[0]), *(str(v) for v in row[1:]))
+
+    def first_audit_id_since(self, at: str) -> int | None:
+        """The id of the oldest audit row written at or after ``at`` (ISO UTC)."""
+        row = self._query_one("SELECT MIN(id) FROM audit_log WHERE at >= ?", (at,))
+        return None if row is None or row[0] is None else int(row[0])
+
+    # ------------------------------------------------------------ consent grants (M8)
+
+    def insert_grant(self, row: GrantRow) -> None:
+        """Store a signed grant that outlives the session (ADR-0010). Never "once"."""
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT INTO consent_grants (grant_id, permission, scope, requester,"
+                " duration, expires_at, granted_at, epoch, signature)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row.grant_id, row.permission, row.scope, row.requester, row.duration,
+                    row.expires_at, row.granted_at, row.epoch, row.signature,
+                ),
+            )  # fmt: skip
+
+    def grant_rows(self) -> list[GrantRow]:
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT grant_id, permission, scope, requester, duration, expires_at,"
+                " granted_at, epoch, signature FROM consent_grants ORDER BY id"
+            ).fetchall()
+        return [
+            GrantRow(
+                str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]),
+                None if r[5] is None else str(r[5]), str(r[6]), int(r[7]), str(r[8]),
+            )
+            for r in rows
+        ]  # fmt: skip
+
+    def delete_grant(self, grant_id: str) -> bool:
+        with self._transaction() as conn:
+            return (
+                conn.execute("DELETE FROM consent_grants WHERE grant_id = ?", (grant_id,)).rowcount
+                > 0
+            )
+
+    def delete_all_grants(self) -> int:
+        with self._transaction() as conn:
+            return conn.execute("DELETE FROM consent_grants").rowcount
+
+    def resign_grants(self, signatures: Mapping[str, tuple[int, str]]) -> None:
+        """Set ``(epoch, signature)`` for the given grant ids, in one transaction."""
+        with self._transaction() as conn:
+            conn.executemany(
+                "UPDATE consent_grants SET epoch = ?, signature = ? WHERE grant_id = ?",
+                [(epoch, sig, grant_id) for grant_id, (epoch, sig) in signatures.items()],
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class GrantRow:
+    grant_id: str
+    permission: str
+    scope: str
+    requester: str
+    duration: str
+    expires_at: str | None
+    granted_at: str
+    epoch: int
+    signature: str
+
+
+AuditFields = tuple[str, str, str, str, str, str, str]
+"""``(at, correlation_id, actor, action, target, decision, outcome)``."""
+
+
+@dataclass(frozen=True, slots=True)
+class AuditRow:
+    id: int
+    at: str
+    correlation_id: str
+    actor: str
+    action: str
+    target: str
+    decision: str
+    outcome: str
+    chain: str
+    prev_mac: str
+    row_mac: str
 
 
 MESSAGE_ROLES = frozenset({"user", "assistant", "nova"})

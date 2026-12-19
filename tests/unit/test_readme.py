@@ -27,7 +27,6 @@ def test_readme_has_a_single_current_status() -> None:
 # Files the approved M8 plan names before they exist. Only that plan may cite them, and
 # each entry must be removed once the file is created (test below), so the list shrinks.
 PLANNED_IN_M8_PLAN = {
-    "tests/unit/test_audit.py",
     "tests/integration/test_workers_network.py",
     "tests/fixtures/bench/short_en.txt",
 }

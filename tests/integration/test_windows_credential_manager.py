@@ -60,21 +60,27 @@ def test_real_credential_manager_signing(monkeypatch: pytest.MonkeyPatch) -> Non
     import keyring
 
     import nova.core.secret_store as module
-    from nova.core.integrity import MARKER_AUDIT_HEAD, PURPOSE_AUDIT_CHAIN, PURPOSE_CONSENT_GRANT
+    from nova.core.integrity import (
+        MARKER_AUDIT_HEAD,
+        PURPOSE_AUDIT_CHAIN,
+        PURPOSE_CONSENT_GRANT,
+        marker_name,
+    )
 
     prefix = f"NOVA 2.0 test {uuid.uuid4().hex[:12]}"
     monkeypatch.setattr(module, "SERVICE_PREFIX", prefix)
     store = open_secret_store()
     assert store.available, store.unavailable_reason
     backend = keyring.get_keyring()
+    head = marker_name(MARKER_AUDIT_HEAD, uuid.uuid4().hex)
     try:
         signature = store.sign(PURPOSE_CONSENT_GRANT, b"ci data")
         assert store.verify(PURPOSE_CONSENT_GRANT, b"ci data", signature)
         assert not store.verify(PURPOSE_AUDIT_CHAIN, b"ci data", signature)
-        store.write_marker(MARKER_AUDIT_HEAD, "1:abcd")
-        assert store.read_marker(MARKER_AUDIT_HEAD) == "1:abcd"
+        store.write_marker(head, "1:abcd")
+        assert store.read_marker(head) == "1:abcd"
     finally:
-        for name in ("nova/integrity-key", f"nova/marker/{MARKER_AUDIT_HEAD}"):
+        for name in ("nova/integrity-key", f"nova/marker/{head}"):
             with contextlib.suppress(Exception):  # already absent
                 backend.delete_password(f"{prefix}/{name}", "nova")
     assert not store.verify(PURPOSE_CONSENT_GRANT, b"ci data", signature)

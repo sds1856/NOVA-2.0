@@ -7,8 +7,10 @@ Permission Broker are the only users (architecture test); they get the signer fr
 bootstrap, so they never import the secret store.
 
 Markers are small, non-secret values kept outside the database (in Credential Manager):
-the consent grant epoch and the newest audit chain head. Keeping them outside the database
-lets NOVA notice when a database copy is rolled back or its newest rows are deleted.
+the consent grant epoch and the newest audit chain head, one of each per NOVA database
+(named with the database's random install id, see :func:`marker_name`). Keeping them
+outside the database lets NOVA notice when a database copy is rolled back or its newest
+rows are deleted.
 
 What this protects against, and what it does not, is in ADR-0010 section 6: it detects
 tampering with NOVA's data; it cannot stop code running as the same Windows user.
@@ -51,8 +53,24 @@ def check_purpose(purpose: str) -> None:
         raise ValueError(f"unknown signing purpose {purpose!r}")
 
 
+_INSTANCE = re.compile(r"^[a-f0-9-]{8,64}$")
+
+
+def marker_name(base: str, instance: str) -> str:
+    """A marker for one NOVA database: ``<base>@<install id>``.
+
+    Markers describe one database (its newest audit row, its grant epoch). Every NOVA data
+    folder has its own random install id, so a test or verification run in another folder
+    can never overwrite the markers of the real installation on the same PC.
+    """
+    name = f"{base}@{instance}"
+    check_marker(name)
+    return name
+
+
 def check_marker(name: str, value: str | None = None) -> None:
-    if name not in MARKER_NAMES:
+    base, _, instance = name.partition("@")
+    if base not in MARKER_NAMES or not _INSTANCE.match(instance):
         raise ValueError(f"unknown integrity marker {name!r}")
     if value is not None and not MARKER_VALUE_RE.match(value):
         raise ValueError("integrity marker values are short ASCII text")
