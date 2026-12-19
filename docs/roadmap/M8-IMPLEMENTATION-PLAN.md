@@ -1,7 +1,9 @@
 # M8 AI Brain: Detailed Implementation Plan (revision 2)
 
-Status: **PLAN FOR APPROVAL. No code has been written; M8 has not started; no M8 branch
-exists.** Revision 2 (18 Dec 2026) applies the owner's review of revision 1 (`257a507`).
+Status: **APPROVED by the owner on 19 Dec 2026 (revision 2, commit `75e86fa`).
+No code has been written; M8 has not started; no M8 branch exists.** Starting M8 still
+needs the owner's explicit go-ahead and the base-branch decision (decision 1: after PR #3
+is independently reviewed). Changes to this plan need a new revision approved by the owner. Revision 2 (18 Dec 2026) applies the owner's review of revision 1 (`257a507`).
 It follows the approved roadmap (revision 2) and the inspection of `m7-chat-integration`
 at `560c380`. Implementation starts only after the owner gives final approval to this
 plan.
