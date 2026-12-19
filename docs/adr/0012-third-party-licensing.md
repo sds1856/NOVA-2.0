@@ -74,3 +74,12 @@ not be guessed.
 - M16 produces `THIRD_PARTY_LICENSES` and source offers where they are needed.
 - Planning statements such as "a separate executable leaves NOVA's licence unaffected"
   are withdrawn. Each case is reviewed on its facts.
+
+## Dependency record
+
+New runtime dependencies, as Decision 6 requires. Each licence is read from the installed
+package's metadata and checked against the project's own licence file.
+
+| Milestone | Package | Version (in `uv.lock`) | Licence | Class | Used for |
+|---|---|---|---|---|---|
+| M8.3 | psutil | 7.2.2 | BSD-3-Clause | Permissive | CPU and memory readings in `nova.platform.resources`, only while a local AI worker runs |

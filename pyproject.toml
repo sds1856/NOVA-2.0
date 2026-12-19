@@ -15,6 +15,9 @@ dependencies = [
     "httpx>=0.28,<1",
     "keyring>=25.6,<26",
     "platformdirs>=4.3,<5",
+    # CPU and memory readings for the resource governor (BSD-3-Clause), only while a
+    # local AI worker runs (ADR-0012, M8.3).
+    "psutil>=7,<8",
     "pydantic>=2.11,<3",
     # Desktop UI (LGPL-3.0). Essentials = core Qt modules only, a smaller download than full PySide6.
     "pyside6-essentials>=6.12.1,<7",
