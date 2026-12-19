@@ -8,7 +8,13 @@ import pytest
 
 import nova.core.storage as storage_module
 from nova.core.errors import StorageError
-from nova.core.migrations import MIGRATIONS, Migration, current_version, migrate
+from nova.core.migrations import (
+    LATEST_VERSION,
+    MIGRATIONS,
+    Migration,
+    current_version,
+    migrate,
+)
 from nova.core.storage import Storage, backup_database
 
 
@@ -43,11 +49,15 @@ def test_failed_migration_rolls_back_completely() -> None:
     migrate(conn)
     broken = (
         *MIGRATIONS,
-        Migration(2, "broken", ("CREATE TABLE half_done (x INTEGER)", "THIS IS NOT SQL")),
+        Migration(
+            LATEST_VERSION + 1,
+            "broken",
+            ("CREATE TABLE half_done (x INTEGER)", "THIS IS NOT SQL"),
+        ),
     )
     with pytest.raises(StorageError, match="rolled back"):
         migrate(conn, migrations=broken)
-    assert current_version(conn) == 1
+    assert current_version(conn) == LATEST_VERSION
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "half_done" not in tables
 
@@ -63,13 +73,16 @@ def test_backup_runs_before_upgrading_existing_data(tmp_path: Path) -> None:
         calls.append(version)
         return backup_database(conn, tmp_path / "backups", version, keep=3)
 
-    upgraded = (*MIGRATIONS, Migration(2, "add table", ("CREATE TABLE extra (x INTEGER)",)))
+    upgraded = (
+        *MIGRATIONS,
+        Migration(LATEST_VERSION + 1, "add table", ("CREATE TABLE extra (x INTEGER)",)),
+    )
     result = migrate(conn, backup=backup, migrations=upgraded)
-    assert calls == [1]
+    assert calls == [LATEST_VERSION]
     assert result.backup is not None
     copy = sqlite3.connect(result.backup)
     assert copy.execute("SELECT value_json FROM settings WHERE key='k'").fetchone()[0] == '"v"'
-    assert copy.execute("PRAGMA user_version").fetchone()[0] == 1  # pre-upgrade snapshot
+    assert copy.execute("PRAGMA user_version").fetchone()[0] == LATEST_VERSION  # before
     copy.close()
     conn.close()
 
@@ -227,7 +240,10 @@ def test_storage_open_backs_up_before_upgrade(
     Storage.open(db_path, backups_dir=tmp_path / "backups").close()
     import nova.core.storage as storage_module
 
-    upgraded = (*MIGRATIONS, Migration(2, "add table", ("CREATE TABLE extra (x INTEGER)",)))
+    upgraded = (
+        *MIGRATIONS,
+        Migration(LATEST_VERSION + 1, "add table", ("CREATE TABLE extra (x INTEGER)",)),
+    )
     real_migrate = storage_module.migrate
     monkeypatch.setattr(
         storage_module,
@@ -245,7 +261,10 @@ def test_backup_can_be_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     Storage.open(db_path, backups_dir=tmp_path / "backups").close()
     import nova.core.storage as storage_module
 
-    upgraded = (*MIGRATIONS, Migration(2, "add table", ("CREATE TABLE extra (x INTEGER)",)))
+    upgraded = (
+        *MIGRATIONS,
+        Migration(LATEST_VERSION + 1, "add table", ("CREATE TABLE extra (x INTEGER)",)),
+    )
     real_migrate = storage_module.migrate
     monkeypatch.setattr(
         storage_module,
@@ -256,3 +275,45 @@ def test_backup_can_be_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert db.migration.backup is None
     assert not (tmp_path / "backups").exists()
     db.close()
+
+
+def test_a_v1_database_is_upgraded_to_the_latest_keeping_its_data(tmp_path: Path) -> None:
+    # What every M4 installation has: schema v1 with settings in it.
+    db_path = tmp_path / "data" / "nova.db"
+    db_path.parent.mkdir()
+    conn = autocommit(db_path)
+    migrate(conn, migrations=MIGRATIONS[:1])
+    conn.execute("INSERT INTO settings VALUES ('ui:reduce_motion', '\"on\"', 'now')")
+    install_id = conn.execute("SELECT value FROM app_meta WHERE key='install_id'").fetchone()[0]
+    conn.close()
+
+    db = Storage.open(db_path, backups_dir=tmp_path / "backups")
+    try:
+        assert db.migration.from_version == 1
+        assert db.schema_version == LATEST_VERSION
+        assert db.migration.backup is not None  # the v1 file was copied first
+        assert db.get_setting("ui:reduce_motion") == "on"
+        assert db.get_meta("install_id") == install_id
+        assert db.increment_counter("ai.requests.x", "2026-12-16") == 1
+    finally:
+        db.close()
+
+
+def test_a_v2_database_gains_chat_history_keeping_its_counts(tmp_path: Path) -> None:
+    # What every M5 and M6 installation has: schema v2 with usage counters.
+    db_path = tmp_path / "data" / "nova.db"
+    db_path.parent.mkdir()
+    conn = autocommit(db_path)
+    migrate(conn, migrations=MIGRATIONS[:2])
+    conn.execute("INSERT INTO usage_counters VALUES ('ai.requests.x', '2026-12-16', 7, 'now')")
+    conn.close()
+
+    db = Storage.open(db_path, backups_dir=tmp_path / "backups")
+    try:
+        assert (db.migration.from_version, db.schema_version) == (2, 3)
+        assert db.migration.backup is not None
+        assert db.get_counter("ai.requests.x", "2026-12-16") == 7
+        cid = db.create_conversation("first")
+        assert db.list_conversations()[0].id == cid
+    finally:
+        db.close()

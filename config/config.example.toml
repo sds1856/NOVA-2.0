@@ -21,6 +21,12 @@ log_message_content = false  # true = also log chat content (privacy risk; for d
 backup_before_migration = true  # copy the database before any schema upgrade
 backups_to_keep = 3
 
+[history]
+# Chat conversations are saved on this PC (in NOVA's database) so you can reopen them.
+# 0 keeps them until you delete them in the window; e.g. 30 deletes conversations
+# not used for 30 days, at start-up.
+keep_days = 0
+
 [connectivity]
 enabled = true
 # Hosts to test with a plain TCP connect ("host" or "host:port", default port 443).
@@ -33,7 +39,22 @@ offline_backoff_initial_s = 5.0   # while offline: 5s, 10s, 20s ... up to the ma
 offline_backoff_max_s = 60.0
 
 [privacy]
-local_only = false  # true = never contact any AI provider (enforced from M5)
+local_only = false  # true = never contact a cloud AI service (enforced by the AI router)
+
+[ai]
+# Cloud AI services, in the order NOVA asks them; empty = NOVA never contacts any.
+# Known ids: "groq", "gemini", "openrouter" (free access only). Each one also needs its
+# API key saved in Windows Credential Manager with:  nova --set-key <id>
+# API keys NEVER go in this file.
+providers = []
+connect_timeout_s = 10.0
+read_timeout_s = 60.0  # longest silence while a reply streams
+
+# Optional, per service: another model, or a local daily cap on requests.
+[ai.provider]
+# [ai.provider.groq]
+# model = "llama-3.1-8b-instant"
+# daily_requests = 500
 
 [kernel]
 start_timeout_s = 10.0       # each module's setup() and start() must finish within this
@@ -46,6 +67,12 @@ max_restarts = 3             # restarts allowed within restart_window_s (restart
 restart_window_s = 60.0
 loop_lag_warning_ms = 500    # warn when the event loop is blocked this long
 worker_threads = 4           # threads for blocking work
+
+[ui]
+# The desktop window (nova --gui). Changing these in NOVA's Settings page saves your
+# choice in the database, which then takes precedence over this file.
+reduce_motion = "system"  # "system" follows Windows' animation setting; "on" or "off"
+tray_icon = true          # show NOVA in the notification area (Show/Hide and Quit)
 
 # Per-module settings. NOVA only runs its own built-in modules (no third-party plugins).
 # Example:

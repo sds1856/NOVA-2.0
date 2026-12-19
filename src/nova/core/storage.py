@@ -13,9 +13,11 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 from collections.abc import Generator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -130,6 +132,7 @@ class Storage:
         self._conn = conn
         self._path = path
         self._lock = threading.RLock()
+        self._closed = False
         self._redactor = redactor
         self.migration = migration
         self.recovered_from = recovered_from
@@ -221,12 +224,12 @@ class Storage:
 
     @property
     def schema_version(self) -> int:
-        with self._lock:
-            return current_version(self._conn)
+        with self._reading() as conn:
+            return current_version(conn)
 
     def integrity_check(self) -> str:
-        with self._lock:
-            return str(self._conn.execute("PRAGMA integrity_check").fetchone()[0])
+        with self._reading() as conn:
+            return str(conn.execute("PRAGMA integrity_check").fetchone()[0])
 
     def close(self, timeout: float | None = None) -> bool:
         """Close the database (committed data is already on disk).
@@ -240,6 +243,7 @@ class Storage:
             return False
         try:
             self._conn.close()
+            self._closed = True
         finally:
             self._lock.release()
         return True
@@ -252,20 +256,35 @@ class Storage:
                 yield self._conn
                 self._conn.execute("COMMIT")
             except sqlite3.Error as exc:
-                if self._conn.in_transaction:
-                    self._conn.execute("ROLLBACK")
-                raise StorageError("Database write failed", detail=type(exc).__name__) from exc
+                self._rollback_if_open()
+                raise self._storage_error("write", exc) from exc
             except BaseException:
-                if self._conn.in_transaction:
-                    self._conn.execute("ROLLBACK")
+                self._rollback_if_open()
                 raise
 
-    def _query_one(self, sql: str, params: tuple[Any, ...]) -> tuple[Any, ...] | None:
+    @contextlib.contextmanager
+    def _reading(self) -> Generator[sqlite3.Connection]:
+        """A read under the lock; an SQLite failure becomes a StorageError (cause kept)."""
         with self._lock:
             try:
-                row: tuple[Any, ...] | None = self._conn.execute(sql, params).fetchone()
+                yield self._conn
             except sqlite3.Error as exc:
-                raise StorageError("Database read failed", detail=type(exc).__name__) from exc
+                raise self._storage_error("read", exc) from exc
+
+    def _rollback_if_open(self) -> None:
+        # A closed connection has no transaction to undo, and even asking it
+        # (in_transaction) raises sqlite3.ProgrammingError, which would escape
+        # untranslated in place of the original error.
+        if not self._closed and self._conn.in_transaction:
+            self._conn.execute("ROLLBACK")
+
+    def _storage_error(self, action: str, exc: sqlite3.Error) -> StorageError:
+        message = "Database is closed" if self._closed else f"Database {action} failed"
+        return StorageError(message, detail=type(exc).__name__)
+
+    def _query_one(self, sql: str, params: tuple[Any, ...]) -> tuple[Any, ...] | None:
+        with self._reading() as conn:
+            row: tuple[Any, ...] | None = conn.execute(sql, params).fetchone()
             return row
 
     # ------------------------------------------------------------ settings
@@ -300,14 +319,11 @@ class Storage:
 
     def list_setting_keys(self, prefix: str = "") -> list[str]:
         """Setting keys that start with ``prefix`` exactly (no LIKE wildcards), sorted."""
-        with self._lock:
-            try:
-                rows = self._conn.execute(
-                    "SELECT key FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key",
-                    (len(prefix), prefix),
-                ).fetchall()
-            except sqlite3.Error as exc:
-                raise StorageError("Database read failed", detail=type(exc).__name__) from exc
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT key FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key",
+                (len(prefix), prefix),
+            ).fetchall()
         return [str(r[0]) for r in rows]
 
     def get_meta(self, key: str) -> str | None:
@@ -330,8 +346,272 @@ class Storage:
             conn.execute("DELETE FROM secret_index WHERE secret_id = ?", (secret_id,))
 
     def list_secrets(self) -> list[str]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT secret_id FROM secret_index ORDER BY secret_id"
-            ).fetchall()
+        with self._reading() as conn:
+            rows = conn.execute("SELECT secret_id FROM secret_index ORDER BY secret_id").fetchall()
         return [str(r[0]) for r in rows]
+
+    # ------------------------------------------------------------ usage counters (counts only)
+
+    def increment_counter(
+        self, counter: str, period: str, by: int = 1, *, updated_at: str | None = None
+    ) -> int:
+        """Add ``by`` to ``counter`` for ``period`` (e.g. a date) and return the new count.
+
+        ``updated_at`` (an ISO timestamp with a time zone; default: now) is what
+        :meth:`prune_counters` compares with, so a caller with its own clock passes the
+        time from that clock and both sides agree."""
+        _check_counter_name(counter, period)
+        stamp = utc_now() if updated_at is None else _utc_stamp(updated_at)
+        with self._transaction() as conn:
+            row = conn.execute(
+                "INSERT INTO usage_counters (counter, period, count, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(counter, period) DO UPDATE SET "
+                "count = count + excluded.count, updated_at = excluded.updated_at "
+                "RETURNING count",
+                (counter, period, by, stamp),
+            ).fetchone()
+        return int(row[0])
+
+    def get_counter(self, counter: str, period: str) -> int:
+        row = self._query_one(
+            "SELECT count FROM usage_counters WHERE counter = ? AND period = ?", (counter, period)
+        )
+        return 0 if row is None else int(row[0])
+
+    def prune_counters(self, older_than: str) -> int:
+        """Delete counters last updated before ``older_than`` (an ISO UTC timestamp)."""
+        with self._transaction() as conn:
+            return conn.execute(
+                "DELETE FROM usage_counters WHERE updated_at < ?", (older_than,)
+            ).rowcount
+
+    # ------------------------------------------------------------ chat history (M7)
+
+    def create_conversation(self, title: str) -> int:
+        now = utc_now()
+        with self._transaction() as conn:
+            row = conn.execute(
+                "INSERT INTO conversations (title, created_at, updated_at) VALUES (?, ?, ?) "
+                "RETURNING id",
+                (_title(title), now, now),
+            ).fetchone()
+        return int(row[0])
+
+    def rename_conversation(self, conversation_id: int, title: str) -> bool:
+        with self._transaction() as conn:
+            return (
+                conn.execute(
+                    "UPDATE conversations SET title = ? WHERE id = ?",
+                    (_title(title), conversation_id),
+                ).rowcount
+                > 0
+            )
+
+    def list_conversations(self, limit: int = 200) -> list[ConversationRecord]:
+        """Newest first (by the time of the last message)."""
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT c.id, c.title, c.created_at, c.updated_at,"
+                " (SELECT count(*) FROM chat_messages m WHERE m.conversation_id = c.id)"
+                " FROM conversations c ORDER BY c.updated_at DESC, c.id DESC LIMIT ?",
+                (max(int(limit), 1),),
+            ).fetchall()
+        return [
+            ConversationRecord(int(r[0]), str(r[1]), str(r[2]), str(r[3]), int(r[4])) for r in rows
+        ]
+
+    def get_conversation(self, conversation_id: int) -> ConversationRecord | None:
+        with self._reading() as conn:
+            r = conn.execute(
+                "SELECT c.id, c.title, c.created_at, c.updated_at,"
+                " (SELECT count(*) FROM chat_messages m WHERE m.conversation_id = c.id)"
+                " FROM conversations c WHERE c.id = ?",
+                (conversation_id,),
+            ).fetchone()
+        return (
+            None
+            if r is None
+            else ConversationRecord(int(r[0]), str(r[1]), str(r[2]), str(r[3]), int(r[4]))
+        )
+
+    def add_chat_message(
+        self,
+        conversation_id: int,
+        role: str,
+        content: str,
+        *,
+        provider_id: str | None = None,
+        state: str = "complete",
+    ) -> int:
+        _check_message(role, state, content)
+        self._refuse_secrets(content)
+        now = utc_now()
+        with self._transaction() as conn:
+            row = conn.execute(
+                "INSERT INTO chat_messages (conversation_id, role, content, provider_id, state,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                (conversation_id, role, content, provider_id, state, now, now),
+            ).fetchone()
+            conn.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id)
+            )
+        return int(row[0])
+
+    def update_chat_message(
+        self,
+        message_id: int,
+        *,
+        content: str | None = None,
+        state: str | None = None,
+        provider_id: str | None = None,
+    ) -> bool:
+        if state is not None and state not in MESSAGE_STATES:
+            raise StorageError(f"Invalid message state {state[:20]!r}")
+        if content is not None and len(content) > MAX_MESSAGE_CHARS:
+            raise StorageError("The message is too long to save")
+        if content is not None:
+            self._refuse_secrets(content)
+        with self._transaction() as conn:
+            return (
+                conn.execute(
+                    "UPDATE chat_messages SET content = coalesce(?, content),"
+                    " state = coalesce(?, state), provider_id = coalesce(?, provider_id),"
+                    " updated_at = ? WHERE id = ?",
+                    (content, state, provider_id, utc_now(), message_id),
+                ).rowcount
+                > 0
+            )
+
+    def _refuse_secrets(self, content: str) -> None:
+        if self._redactor.contains_secret(content):
+            raise StorageError(
+                "Refusing to store a chat message that contains a saved secret",
+                detail="API keys belong in Windows Credential Manager only",
+            )
+
+    def chat_messages(self, conversation_id: int) -> list[MessageRecord]:
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT id, conversation_id, role, content, provider_id, state, created_at"
+                " FROM chat_messages WHERE conversation_id = ? ORDER BY id",
+                (conversation_id,),
+            ).fetchall()
+        return [
+            MessageRecord(
+                int(r[0]),
+                int(r[1]),
+                str(r[2]),
+                str(r[3]),
+                None if r[4] is None else str(r[4]),
+                str(r[5]),
+                str(r[6]),
+            )
+            for r in rows
+        ]
+
+    def delete_chat_message(self, message_id: int) -> bool:
+        with self._transaction() as conn:
+            return (
+                conn.execute("DELETE FROM chat_messages WHERE id = ?", (message_id,)).rowcount > 0
+            )
+
+    def delete_conversation(self, conversation_id: int) -> bool:
+        with self._transaction() as conn:
+            conn.execute("DELETE FROM chat_messages WHERE conversation_id = ?", (conversation_id,))
+            return (
+                conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,)).rowcount
+                > 0
+            )
+
+    def delete_all_conversations(self) -> int:
+        with self._transaction() as conn:
+            conn.execute("DELETE FROM chat_messages")
+            return conn.execute("DELETE FROM conversations").rowcount
+
+    def prune_conversations(self, older_than: str) -> int:
+        """Delete conversations whose last message is older than ``older_than`` (ISO UTC)."""
+        with self._transaction() as conn:
+            conn.execute(
+                "DELETE FROM chat_messages WHERE conversation_id IN"
+                " (SELECT id FROM conversations WHERE updated_at < ?)",
+                (older_than,),
+            )
+            return conn.execute(
+                "DELETE FROM conversations WHERE updated_at < ?", (older_than,)
+            ).rowcount
+
+    def recover_unfinished_messages(self) -> int:
+        """Replies that were still streaming when NOVA stopped become 'interrupted'."""
+        with self._transaction() as conn:
+            return conn.execute(
+                "UPDATE chat_messages SET state = 'interrupted', updated_at = ?"
+                " WHERE state = 'streaming'",
+                (utc_now(),),
+            ).rowcount
+
+
+MESSAGE_ROLES = frozenset({"user", "assistant", "nova"})
+MESSAGE_STATES = frozenset({"complete", "streaming", "stopped", "interrupted", "failed"})
+MAX_MESSAGE_CHARS = 200_000
+MAX_TITLE_CHARS = 80
+
+
+@dataclass(frozen=True, slots=True)
+class ConversationRecord:
+    id: int
+    title: str = field(repr=False)
+    created_at: str
+    updated_at: str
+    message_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class MessageRecord:
+    """A stored chat message. ``repr()`` never shows the text."""
+
+    id: int
+    conversation_id: int
+    role: str
+    content: str = field(repr=False)
+    provider_id: str | None
+    state: str
+    created_at: str
+
+
+def _utc_stamp(value: str) -> str:
+    """``value`` (ISO 8601 with a time zone) as the UTC text the counters table stores."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("updated_at must be an ISO 8601 timestamp") from None
+    if moment.tzinfo is None:
+        raise ValueError("updated_at needs a time zone")
+    return moment.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def _title(text: str) -> str:
+    title = " ".join(text.split())
+    if len(title) > MAX_TITLE_CHARS:
+        title = title[: MAX_TITLE_CHARS - 1].rstrip() + "…"
+    return title or "New conversation"
+
+
+def _check_message(role: str, state: str, content: str) -> None:
+    if role not in MESSAGE_ROLES:
+        raise StorageError(f"Invalid message role {role[:20]!r}")
+    if state not in MESSAGE_STATES:
+        raise StorageError(f"Invalid message state {state[:20]!r}")
+    if len(content) > MAX_MESSAGE_CHARS:
+        raise StorageError("The message is too long to save")
+
+
+_COUNTER_TEXT = re.compile(r"^[A-Za-z0-9_.:@/+-]{1,128}$")
+
+
+def _check_counter_name(counter: str, period: str) -> None:
+    for value in (counter, period):
+        if not _COUNTER_TEXT.fullmatch(value):
+            raise StorageError(
+                f"Invalid counter name or period {value[:40]!r}",
+                detail="use up to 128 letters, digits and . _ : @ / + -",
+            )

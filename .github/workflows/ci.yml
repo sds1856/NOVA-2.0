@@ -11,6 +11,10 @@ jobs:
   check:
     runs-on: windows-latest
     timeout-minutes: 20
+    env:
+      # The desktop UI tests (tests/gui) must run on Windows: a missing Qt, or any skipped
+      # test in tests/gui, fails the run instead of silently skipping (tests/gui/conftest.py).
+      NOVA_REQUIRE_GUI: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -26,7 +30,7 @@ jobs:
       # logs) under runner.temp, so a failure can be diagnosed from the uploaded logs.
       - name: Tests with coverage
         run: >-
-          uv run pytest --cov --cov-report=term-missing
+          uv run pytest -m "not cpu" --cov --cov-report=term-missing
           --basetemp="${{ runner.temp }}\pytest-main"
           --junitxml="${{ runner.temp }}\reports\pytest-main.xml" -o junit_logging=all
       - name: Coverage gate (core >= 85%)
@@ -38,6 +42,37 @@ jobs:
           uv run pytest tests/integration/test_run_mode.py -v -p no:cacheprovider
           --basetemp="${{ runner.temp }}\pytest-run-mode"
           --junitxml="${{ runner.temp }}\reports\pytest-run-mode.xml" -o junit_logging=all
+      - name: Desktop UI - real window on Windows (nova --gui opens, stops cleanly; exit 3 without Qt)
+        run: >-
+          uv run pytest tests/gui/test_launch.py -v -rA -p no:cacheprovider
+          --basetemp="${{ runner.temp }}\pytest-gui"
+          --junitxml="${{ runner.temp }}\reports\pytest-gui.xml" -o junit_logging=all
+      - name: Desktop UI - native window and layouts at 100/125/150/200 % (reports in the log)
+        run: >-
+          uv run pytest tests/gui/test_native_window.py tests/gui/test_layout_sizes.py
+          -v -rA -p no:cacheprovider
+          --basetemp="${{ runner.temp }}\pytest-native"
+      - name: Desktop UI - reference screenshots on the real Windows platform (100 % and 200 %)
+        run: |
+          $env:QT_SCALE_FACTOR = "1"; uv run python -m tests.gui.screenshots "${{ runner.temp }}\screenshots"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:QT_SCALE_FACTOR = "2"; uv run python -m tests.gui.screenshots "${{ runner.temp }}\screenshots"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload reference screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-screenshots-${{ github.run_id }}
+          path: ${{ runner.temp }}/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 30
+      - name: Desktop UI - orb idle CPU below 2 % at 100 % and 200 % scale (numbers in the log)
+        run: >-
+          uv run pytest tests/gui/test_orb.py -k "cpu or paint_cost or safe_bool" -v -rA -p no:cacheprovider
+          --basetemp="${{ runner.temp }}\pytest-orb"
+      - name: Desktop UI - whole Chat window idle CPU below 2 % (numbers in the log)
+        run: >-
+          uv run pytest tests/gui/test_chat_cpu.py -v -rA -p no:cacheprovider
+          --basetemp="${{ runner.temp }}\pytest-chat-cpu"
       - name: Launcher - nova
         run: uv run nova
         env:
@@ -58,6 +93,7 @@ jobs:
           path: |
             ${{ runner.temp }}/pytest-main/**/logs/*.log*
             ${{ runner.temp }}/pytest-run-mode/**/logs/*.log*
+            ${{ runner.temp }}/pytest-gui/**/logs/*.log*
             ${{ runner.temp }}/nova-home/logs/*.log*
             ${{ runner.temp }}/reports/*.xml
           if-no-files-found: warn

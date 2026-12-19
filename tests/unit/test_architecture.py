@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -517,3 +518,357 @@ def test_limitation_in_process_checks_are_misuse_guards() -> None:
         text = (SRC.parents[1] / "docs" / "adr" / doc).read_text(encoding="utf-8")
         assert "misuse guard" in text, doc
         assert "not a security boundary" in text, doc
+
+
+# ======================================================================= M4 desktop shell rules
+
+UI_DIR = SRC / "ui"
+RUNTIME_DIR = SRC / "runtime"
+UI_QT_FREE = (UI_DIR / "contracts.py", UI_DIR / "viewmodels")
+UI_PLATFORM_DIR = UI_DIR / "platform"
+QT_PACKAGES = ("PySide6", "shiboken6")
+# Device, network and web access Qt modules: none of them belong in NOVA's UI.
+FORBIDDEN_QT = tuple(
+    f"PySide6.{name}"
+    for name in (
+        "QtMultimedia",
+        "QtMultimediaWidgets",
+        "QtSpatialAudio",
+        "QtTextToSpeech",
+        "QtNetwork",
+        "QtNetworkAuth",
+        "QtWebEngineCore",
+        "QtWebEngineWidgets",
+        "QtWebEngineQuick",
+        "QtWebChannel",
+        "QtWebSockets",
+        "QtWebView",
+        "QtHttpServer",
+        "QtBluetooth",
+        "QtNfc",
+        "QtPositioning",
+        "QtLocation",
+        "QtSerialPort",
+        "QtSerialBus",
+        "QtSensors",
+        "QtRemoteObjects",
+    )
+)
+# Microphone, camera, screen capture and input control are out of scope until approved.
+FORBIDDEN_CAPABILITY_LIBS = (
+    "sounddevice",
+    "pyaudio",
+    "speech_recognition",
+    "pyttsx3",
+    "whisper",
+    "vosk",
+    "mss",
+    "pyautogui",
+    "pynput",
+    "keyboard",
+    "mouse",
+    "cv2",
+    "PIL.ImageGrab",
+    "dxcam",
+    "win32gui",
+)
+FORBIDDEN_NAMES = frozenset({"QSettings"})  # registry storage would break ADR-0001
+
+
+def _package_of(path: Path) -> str:
+    module = _module_of(path)
+    return module if path.name == "__init__.py" else module.rpartition(".")[0]
+
+
+def resolved_imports(source: str, package: str) -> list[tuple[int, str]]:
+    """Every imported module, with relative imports resolved against ``package``."""
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(ast.parse(source)):
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Import):
+            found += [(line, alias.name) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = package.split(".")
+                anchor = ".".join(parts[: len(parts) - node.level + 1])
+                base = f"{anchor}.{base}" if base else anchor
+                if not node.module:  # "from . import x": the names are modules
+                    found += [(line, f"{base}.{alias.name}") for alias in node.names]
+                    continue
+            found.append((line, base))
+            # "from PIL import ImageGrab": the imported name may itself be a module.
+            found += [(line, f"{base}.{alias.name}") for alias in node.names]
+    return found
+
+
+def _starts(name: str, prefixes: tuple[str, ...]) -> bool:
+    return any(name == p or name.startswith(p + ".") for p in prefixes)
+
+
+def ui_import_violations(source: str, package: str) -> list[str]:
+    """UI code may import only nova.ui.* from NOVA."""
+    return [
+        f"line {line}: {name}"
+        for line, name in resolved_imports(source, package)
+        if _starts(name, ("nova",)) and not _starts(name, ("nova.ui",))
+    ]
+
+
+def qt_imports(source: str, package: str) -> list[str]:
+    return [
+        f"line {line}: {name}"
+        for line, name in resolved_imports(source, package)
+        if _starts(name, QT_PACKAGES)
+    ]
+
+
+def runtime_import_violations(source: str, package: str) -> list[str]:
+    """The runtime is Qt-free and may use only the UI's contracts."""
+    findings = qt_imports(source, package)
+    for line, name in resolved_imports(source, package):
+        allowed = name == "nova.ui" or _starts(name, ("nova.ui.contracts",))
+        if _starts(name, ("nova.ui",)) and not allowed:
+            findings.append(f"line {line}: {name}")
+    return findings
+
+
+def forbidden_capability_uses(source: str, package: str) -> list[str]:
+    findings = [
+        f"line {line}: {name}"
+        for line, name in resolved_imports(source, package)
+        if _starts(name, FORBIDDEN_QT) or _starts(name, FORBIDDEN_CAPABILITY_LIBS)
+    ]
+    for node in ast.walk(ast.parse(source)):
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
+            findings.append(f"line {line}: {node.id}")
+        elif isinstance(node, ast.Attribute) and node.attr in FORBIDDEN_NAMES:
+            findings.append(f"line {line}: .{node.attr}")
+        elif isinstance(node, ast.alias) and node.name in FORBIDDEN_NAMES:
+            findings.append(f"line {line}: import {node.name}")
+    return findings
+
+
+def _violations(paths: list[Path], check: Callable[[str, str], list[str]]) -> list[str]:
+    return [
+        f"{path.relative_to(SRC.parents[1])} {finding}"
+        for path in paths
+        for finding in check(path.read_text(encoding="utf-8"), _package_of(path))
+    ]
+
+
+def _files(*roots: Path) -> list[Path]:
+    found: list[Path] = []
+    for root in roots:
+        if root.is_file():
+            found.append(root)
+        elif root.is_dir():
+            found += python_files(root)
+    return found
+
+
+def test_ui_imports_only_the_ui_from_nova() -> None:
+    assert _files(UI_DIR)  # the rule must look at real files
+    assert not _violations(_files(UI_DIR), ui_import_violations)
+
+
+def test_ui_contracts_and_viewmodels_are_qt_free() -> None:
+    assert not _violations(_files(*UI_QT_FREE), qt_imports)
+
+
+def test_core_and_runtime_never_import_qt() -> None:
+    assert not _violations(_files(CORE, RUNTIME_DIR), qt_imports)
+
+
+def test_runtime_uses_only_the_ui_contracts() -> None:
+    assert not _violations(_files(RUNTIME_DIR), runtime_import_violations)
+
+
+def test_only_the_bootstrap_and_runtime_import_the_ui() -> None:
+    offenders = [
+        f"{path.relative_to(SRC.parents[1])} line {line}: {name}"
+        for path in python_files(SRC)
+        if UI_DIR not in path.parents and path != SRC / "app.py" and RUNTIME_DIR not in path.parents
+        for line, name in resolved_imports(path.read_text(encoding="utf-8"), _package_of(path))
+        if _starts(name, ("nova.ui",))
+    ]
+    assert not offenders, offenders
+
+
+def test_no_device_network_or_registry_access_in_src() -> None:
+    assert not _violations(python_files(SRC), forbidden_capability_uses)
+
+
+def test_no_capture_or_input_control_dependencies() -> None:
+    pyproject = (SRC.parents[1] / "pyproject.toml").read_text(encoding="utf-8").lower()
+    for name in (*FORBIDDEN_CAPABILITY_LIBS, "pyside6-addons", "qasync", "pytest-qt"):
+        assert f'"{name.lower()}' not in pyproject, name
+
+
+# M7.4 (was M4.6): the conversation reaches NOVA only through the UI contracts (the
+# backend saves and answers messages on the kernel thread). Its code never logs, opens
+# a database or touches the network itself, so message text cannot leak from here.
+CHAT_FILES = (
+    UI_DIR / "viewmodels" / "chat.py",
+    UI_DIR / "widgets" / "chat_view.py",
+    UI_DIR / "widgets" / "input_bar.py",
+)
+CHAT_FORBIDDEN = (
+    "logging",
+    "sqlite3",
+    "socket",
+    "ssl",
+    "urllib",
+    "http",
+    "httpx",
+    "nova.core",
+    "nova.ai",
+    "nova.runtime",
+    "nova.ui.status_bridge",
+)
+
+
+def chat_isolation_violations(source: str, package: str) -> list[str]:
+    return [
+        f"line {line}: {name}"
+        for line, name in resolved_imports(source, package)
+        if _starts(name, CHAT_FORBIDDEN)
+    ]
+
+
+def test_the_chat_reaches_nova_only_through_the_contracts() -> None:
+    assert all(path.is_file() for path in CHAT_FILES)
+    assert not _violations(list(CHAT_FILES), chat_isolation_violations)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import logging",
+        "import sqlite3",
+        "import httpx",
+        "from urllib.request import urlopen",
+        "from nova.runtime.chat_runtime import ChatRuntime",
+        "from nova.core.storage import Storage",
+        "from nova.ai.chat import ChatEngine",
+    ],
+)
+def test_chat_isolation_detector_flags(snippet: str) -> None:
+    assert chat_isolation_violations(snippet, "nova.ui.viewmodels")
+
+
+def test_chat_isolation_detector_allows_ui_imports() -> None:
+    assert not chat_isolation_violations(
+        "from nova.ui.theme import TOKENS\nfrom nova.ui.viewmodels.chat import check\n"
+        "from nova.ui.contracts import ChatUpdate",
+        "nova.ui.widgets",
+    )
+
+
+def test_ctypes_in_the_ui_only_under_platform() -> None:
+    offenders = [
+        f"{path.relative_to(SRC.parents[1])} line {line}"
+        for path in python_files(UI_DIR)
+        if UI_PLATFORM_DIR not in path.parents
+        for line, name in resolved_imports(path.read_text(encoding="utf-8"), _package_of(path))
+        if _starts(name, ("ctypes",))
+    ]
+    assert not offenders, offenders
+
+
+# ---------------------------------------------------------------- M4 planted violations
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "from nova.core.kernel import Kernel",
+        "import nova.app",
+        "from nova.runtime import ui_backend",
+        "from nova.modules import builtin",
+        "from ...core import storage",  # relative escape from nova.ui.widgets
+        "from ...app import main",
+        "from nova import app",
+    ],
+)
+def test_ui_import_detector_flags(snippet: str) -> None:
+    assert ui_import_violations(snippet, "nova.ui.widgets")
+
+
+def test_ui_import_detector_allows_ui_imports() -> None:
+    allowed = "from nova.ui.contracts import Health\nfrom ..theme import tokens\nimport PySide6"
+    assert ui_import_violations(allowed, "nova.ui.widgets") == []
+
+
+@pytest.mark.parametrize(
+    "snippet", ["import PySide6", "from PySide6.QtCore import QObject", "import shiboken6"]
+)
+def test_qt_import_detector_flags(snippet: str) -> None:
+    assert qt_imports(snippet, "nova.ui.viewmodels")
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    ["from nova.ui.widgets import orb", "from nova.ui import bridge", "from PySide6 import QtCore"],
+)
+def test_runtime_detector_flags(snippet: str) -> None:
+    assert runtime_import_violations(snippet, "nova.runtime")
+
+
+def test_runtime_detector_allows_contracts() -> None:
+    ok = "from nova.ui.contracts import Health\nfrom nova.ui import contracts"
+    assert runtime_import_violations(ok, "nova.runtime") == []
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "from PySide6.QtMultimedia import QMediaDevices",
+        "from PySide6.QtNetwork import QNetworkAccessManager",
+        "import PySide6.QtWebEngineWidgets",
+        "from PySide6.QtCore import QSettings",
+        "settings = QtCore.QSettings()",
+        "import sounddevice",
+        "from PIL import ImageGrab",
+        "import pyautogui",
+    ],
+)
+def test_capability_detector_flags(snippet: str) -> None:
+    assert forbidden_capability_uses(snippet, "nova.ui")
+
+
+def test_capability_detector_allows_widgets() -> None:
+    ok = "from PySide6.QtWidgets import QWidget\nfrom PySide6.QtGui import QPainter"
+    assert forbidden_capability_uses(ok, "nova.ui") == []
+
+
+# ---------------------------------------------------------------- the AI layer (M5)
+
+AI_DIR = SRC / "ai"
+AI_PROVIDERS_DIR = AI_DIR / "providers"
+FORBIDDEN_AI_IMPORTS = ("nova.ui", "nova.modules", "nova.runtime", "nova.app", "PySide6")
+
+
+def test_the_ai_layer_imports_no_qt_ui_runtime_or_modules() -> None:
+    assert python_files(AI_DIR)  # the rule must look at real files
+    offenders = [
+        f"{path.relative_to(SRC.parents[1])} line {line}: {name}"
+        for path in python_files(AI_DIR)
+        for line, name in resolved_imports(path.read_text(encoding="utf-8"), _package_of(path))
+        if _starts(name, FORBIDDEN_AI_IMPORTS)
+    ]
+    assert not offenders, offenders
+
+
+def test_provider_names_appear_only_in_the_adapters() -> None:
+    # The router, types and fallback logic never special-case a provider: adding,
+    # removing or reordering providers is configuration (ADR-0007).
+    offenders = [
+        f"{path.relative_to(SRC)}:{n}: {line.strip()}"
+        for path in python_files(AI_DIR)
+        if AI_PROVIDERS_DIR not in path.parents
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if PROVIDER_NAMES.search(line)
+    ]
+    assert not offenders, offenders

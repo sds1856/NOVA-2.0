@@ -11,11 +11,16 @@ classifiers = [
     "Private :: Do Not Upload",
 ]
 dependencies = [
+    # HTTP client for the cloud AI adapters (BSD-3-Clause); no vendor SDKs.
+    "httpx>=0.28,<1",
     "keyring>=25.6,<26",
     "platformdirs>=4.3,<5",
     "pydantic>=2.11,<3",
     # Desktop UI (LGPL-3.0). Essentials = core Qt modules only, a smaller download than full PySide6.
     "pyside6-essentials>=6.12.1,<7",
+    # IANA time zones (Apache-2.0): Windows has none, and free AI allowances reset at a
+    # provider's local midnight.
+    "tzdata>=2025.2",
 ]
 
 [project.scripts]
@@ -83,6 +88,7 @@ filterwarnings = [
 markers = [
     "live: calls a real external service; never run in CI (opt-in, from M6).",
     "windows: needs real Windows services (e.g. Credential Manager); skipped elsewhere.",
+    "cpu: measures CPU use in a separate process (slow); CI runs these in their own steps.",
 ]
 
 # ---------------------------------------------------------------- Coverage

@@ -23,7 +23,7 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -52,6 +52,14 @@ class StorageSettings(_Section):
     backups_to_keep: int = Field(default=3, ge=1, le=20)
 
 
+class HistorySettings(_Section):
+    """``[history]``: the chat history kept in NOVA's local database. ``keep_days`` 0
+    keeps conversations until you delete them; otherwise older ones are deleted at
+    start-up."""
+
+    keep_days: int = Field(default=0, ge=0, le=3650)
+
+
 class ConnectivitySettings(_Section):
     enabled: bool = True
     targets: tuple[str, ...] = ()
@@ -72,6 +80,51 @@ class ConnectivitySettings(_Section):
 
 class PrivacySettings(_Section):
     local_only: bool = False  # reserved; enforced by the AI layer (M5)
+
+
+_PROVIDER_ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+
+class AIProviderOptions(_Section):
+    """``[ai.provider.<id>]``: optional per-provider choices. API keys never go here:
+    ``nova --set-key <id>`` saves them in Windows Credential Manager."""
+
+    model: str = Field(default="", max_length=200)  # "" = the provider's default model
+    daily_requests: int | None = Field(default=None, ge=1, le=1_000_000)  # local cap
+
+
+class AISettings(_Section):
+    """``[ai]``. Empty ``providers`` (the default) means NOVA never contacts an AI
+    service; built-in commands still work."""
+
+    providers: tuple[str, ...] = ()  # the order NOVA asks them in (fallback chain)
+    connect_timeout_s: float = Field(default=10.0, gt=0, le=60)
+    read_timeout_s: float = Field(default=60.0, ge=5, le=600)
+    provider: dict[str, AIProviderOptions] = Field(default_factory=lambda: {})
+
+    @field_validator("providers")
+    @classmethod
+    def _provider_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for item in value:
+            if not _PROVIDER_ID.fullmatch(item):
+                raise ValueError(f"invalid AI provider id {item[:40]!r}")
+        return value
+
+    @field_validator("provider")
+    @classmethod
+    def _option_ids(cls, value: dict[str, AIProviderOptions]) -> dict[str, AIProviderOptions]:
+        for item in value:
+            if not _PROVIDER_ID.fullmatch(item):
+                raise ValueError(f"invalid AI provider id {item[:40]!r}")
+        return value
+
+
+class UiSettings(_Section):
+    """The desktop window's preferences (only these two are approved). A choice made in
+    NOVA's Settings page is saved in the database and takes precedence over this file."""
+
+    reduce_motion: Literal["system", "on", "off"] = "system"
+    tray_icon: bool = True
 
 
 class KernelSettings(_Section):
@@ -125,9 +178,12 @@ _MODULE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 class NovaSettings(_Section):
     logging: LoggingSettings = LoggingSettings()
     storage: StorageSettings = StorageSettings()
+    history: HistorySettings = HistorySettings()
     connectivity: ConnectivitySettings = ConnectivitySettings()
     privacy: PrivacySettings = PrivacySettings()
     kernel: KernelSettings = KernelSettings()
+    ui: UiSettings = UiSettings()
+    ai: AISettings = AISettings()
     modules: dict[str, ModuleConfig] = Field(default_factory=lambda: {})
 
     @field_validator("modules")
@@ -191,9 +247,33 @@ def _strip_unknown(
             )
             clean[key] = sub
             warnings.extend(sub_warn)
+        elif (entry := _dict_of_sections(cast(object, annotation))) is not None and isinstance(
+            value, Mapping
+        ):
+            entries: dict[str, Any] = {}
+            for name, item in cast(Mapping[str, Any], value).items():
+                if isinstance(item, Mapping):
+                    entries[name], sub_warn = _strip_unknown(
+                        cast(Mapping[str, Any], item), entry, origin, f"{dotted}.{name}."
+                    )
+                    warnings.extend(sub_warn)
+                else:
+                    entries[name] = item
+            clean[key] = entries
         else:
             clean[key] = value
     return clean, warnings
+
+
+def _dict_of_sections(annotation: object) -> type[BaseModel] | None:
+    """``X`` for a ``dict[str, X]`` field whose values are settings sections."""
+    if get_origin(annotation) is not dict:
+        return None
+    args: tuple[object, ...] = get_args(annotation)
+    value = args[1] if len(args) == 2 else None
+    if isinstance(value, type) and issubclass(value, BaseModel) and value is not ModuleConfig:
+        return value
+    return None
 
 
 def _deep_merge(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:

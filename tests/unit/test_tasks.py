@@ -195,7 +195,7 @@ async def test_stuck_thread_is_confirmed_alive_after_deadline(
     report = await sup.wait_for_threads(time.monotonic() + 0.2)
     assert time.monotonic() - start < 1.0
     assert not report.ok
-    assert report.blocks_exit  # pool threads are non-daemon: Python would wait for them
+    assert report.blocks_exit  # concurrent.futures joins pool threads at exit
     (stuck,) = report.stuck
     assert stuck.owner == "slow"
     assert "slow.wait" in str(stuck)

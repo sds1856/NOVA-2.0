@@ -47,7 +47,11 @@ class TestHealthyStartup:
             "storage",
             "secrets",
             "connectivity",
+            "ai",
         }
+        assert services.health.services["ai"].reason == (
+            "no AI provider is set up; built-in commands only (/help)"
+        )
         flush_logs()
         assert "NOVA 2.0" in (nova_home / "logs" / "nova.log").read_text(encoding="utf-8")
 
@@ -59,6 +63,35 @@ class TestHealthyStartup:
             assert section in report
         assert "no network checks" in report
         assert "integrity      ok" in report
+        assert "\nAI\n  local only     off\n" in report
+        assert "providers      (none set up: built-in commands only)" in report
+        assert "commands       /help, /status, /time, /providers, /settings" in report
+
+    async def test_the_ai_service_answers_commands_and_explains_ai_is_off(
+        self, services: app.CoreServices
+    ) -> None:
+        status = [p.text async for p in services.ai.reply("/status")]
+        assert f"Connectivity: {services.connectivity.describe()}" in status[0]
+        assert "AI: no provider is set up" in status[0]
+        settings = [p.text async for p in services.ai.reply("/settings")]
+        assert "Local only (no cloud AI): off" in settings[0]
+        answer = [p async for p in services.ai.reply("hello")]
+        assert len(answer) == 1
+        assert not answer[0].by_ai
+        assert answer[0].text.startswith("AI is unavailable, so I can't answer that: No AI")
+
+    def test_local_only_setting_reaches_the_ai_layer(
+        self, nova_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("NOVA_PRIVACY__LOCAL_ONLY", "true")
+        svc = app.start_core_services(
+            console_stream=io.StringIO(), secret_store_factory=memory_store_factory()
+        )
+        try:
+            assert svc.ai.router.local_only
+            assert "local only     on" in app.render_diagnostics(svc)
+        finally:
+            svc.close()
 
     def test_second_start_reuses_database(self, nova_home: Path) -> None:
         first = app.start_core_services(

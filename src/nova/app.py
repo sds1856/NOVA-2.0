@@ -1,13 +1,14 @@
 """Application bootstrap.
 
 Startup order: paths -> early logging -> config -> full logging -> storage -> secret store
--> connectivity -> kernel (M3: modules, events, tasks). The UI arrives in M4.
+-> connectivity -> kernel (M3: modules, events, tasks) -> desktop UI (M4, ``--gui``).
 
 Every step except the data folder can fail without stopping NOVA: the service runs in a
 clearly reported degraded mode instead. An unusable data folder is fatal (exit code 2).
 
 Commands: ``nova`` (start, check, stop), ``nova --diagnose`` (report), ``nova --run``
-(run headless until Ctrl+C).
+(run headless until Ctrl+C), ``nova --gui`` (desktop window), and for the cloud AI
+services (M6): ``--set-key``, ``--remove-key``, ``--test-provider`` and ``--ask``.
 
 Forced exit (``os._exit``) is used in exactly one case, after a ``--run`` shutdown: the
 kernel's shutdown deadline has passed AND a worker thread is confirmed still alive (Python
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import getpass
 import logging
 import os
 import platform
@@ -28,12 +30,25 @@ import sys
 import threading
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn, TextIO
 
 from nova import __version__
-from nova.core.config import LoadedConfig, load_config
+from nova.ai.chat import ChatEngine
+from nova.ai.errors import AIError, ContentRejectedError, ReplyInterruptedError
+from nova.ai.providers import (
+    ProviderChoice,
+    build_providers,
+    key_name,
+    known_provider_ids,
+    preset,
+    privacy_notes,
+)
+from nova.ai.providers.chat_completions import RevealableKey
+from nova.ai.service import AIService, create_ai_service
+from nova.core.config import AIProviderOptions, LoadedConfig, NovaSettings, load_config
 from nova.core.connectivity import ConnectivityMonitor, Probe, tcp_probe
-from nova.core.errors import DataPathError, StorageError
+from nova.core.errors import DataPathError, NovaError, StorageError
 from nova.core.health import HealthReport, ServiceState
 from nova.core.kernel import Kernel, ShutdownSummary
 from nova.core.logs import (
@@ -49,14 +64,20 @@ from nova.core.redaction import REDACTOR
 from nova.core.secret_store import SecretIndex, SecretStore, open_secret_store
 from nova.core.storage import Storage
 from nova.modules.builtin import BUILTIN_MODULES
+from nova.runtime.chat_runtime import ChatRuntime, ProviderPlan, ProviderSettings
+from nova.runtime.kernel_thread import KernelThread
+from nova.runtime.loop import LOOP_CLOSE_TIMEOUT_S as LOOP_CLOSE_TIMEOUT_S  # re-export
+from nova.runtime.loop import run_event_loop as run_event_loop  # re-export (M3 API)
+from nova.runtime.ui_backend import CoreUiBackend
+from nova.ui.contracts import Backend, UiUnavailableError
 
 APP_NAME = "NOVA 2.0"
 EXIT_OK = 0
 EXIT_DEGRADED = 1
 EXIT_FATAL = 2
+EXIT_GUI_UNAVAILABLE = 3
 EXIT_INTERRUPTED = 130
 READY_LINE = "NOVA is running. Press Ctrl+C to stop."
-LOOP_CLOSE_TIMEOUT_S = 1.0
 FORCED_EXIT_STORAGE_TIMEOUT_S = 2.0
 # After a second Ctrl+C the process ends within this time no matter what (see
 # _arm_exit_watchdog): orderly cleanup normally finishes far sooner.
@@ -76,6 +97,7 @@ class CoreServices:
     secrets: SecretStore
     connectivity: ConnectivityMonitor
     health: HealthReport
+    ai: AIService
 
     def close(self) -> None:
         try:
@@ -157,6 +179,8 @@ def start_core_services(
                 f"{paths.database} (schema v{storage.schema_version})",
             )
 
+    _tidy_chat_history(storage, settings.history.keep_days)
+
     # -- secret store
     index: SecretIndex = storage
     secrets = secret_store_factory(index=index)
@@ -179,39 +203,107 @@ def start_core_services(
     else:
         health.set("connectivity", ServiceState.OK, monitor.describe())
 
+    # -- AI layer: only the providers listed in [ai] providers; none by default
+    ai = _start_ai(settings, storage, monitor, secrets)
+    health.set("ai", *ai.health())
+
     for problem in health.problems:
         logger.warning("Service %s is %s: %s", problem.name, problem.state.value, problem.reason)
-    return CoreServices(paths, loaded, log_status, storage, secrets, monitor, health)
+    return CoreServices(paths, loaded, log_status, storage, secrets, monitor, health, ai)
 
 
-def run_event_loop[T](main: Callable[[], Coroutine[Any, Any, T]]) -> T:
-    """Like ``asyncio.run()``, but closing never waits forever.
-
-    ``asyncio.run()`` waits without limit for leftover tasks after cancelling them, so one
-    task that ignores cancellation would hang NOVA at exit. Here leftovers get
-    ``LOOP_CLOSE_TIMEOUT_S`` and are then abandoned (and logged).
-    """
-    loop = asyncio.new_event_loop()
+def _tidy_chat_history(storage: Storage, keep_days: int) -> None:
+    """Start-up housekeeping: replies cut off when NOVA last stopped are marked so, and
+    with ``[history] keep_days`` set, old conversations are deleted."""
     try:
-        return loop.run_until_complete(main())
-    finally:
+        recovered = storage.recover_unfinished_messages()
+        if recovered:
+            logger.info("Marked %d unfinished chat replies as interrupted", recovered)
+        if keep_days > 0:
+            cutoff = (datetime.now(UTC) - timedelta(days=keep_days)).isoformat(timespec="seconds")
+            removed = storage.prune_conversations(cutoff)
+            if removed:
+                logger.info("Deleted %d conversations older than %d days", removed, keep_days)
+    except StorageError as exc:
+        logger.warning("Chat history housekeeping failed: %s", exc)
+
+
+def _on_off(value: bool) -> str:
+    return "on" if value else "off"
+
+
+def provider_choices(settings: NovaSettings, storage: Storage) -> ProviderPlan:
+    """The AI services in effect: the order saved on the Providers page, else
+    ``[ai] providers`` in config.toml."""
+    return ProviderSettings(settings, storage).load()
+
+
+def api_key_lookup(secrets: SecretStore) -> Callable[[str], RevealableKey | None]:
+    """Reads API keys from Windows Credential Manager only, at the moment of use."""
+
+    def lookup(name: str) -> RevealableKey | None:
+        if not secrets.available:
+            return None
         try:
-            _cancel_leftovers(loop)
-        finally:
-            loop.close()
+            return secrets.get(name)
+        except NovaError as exc:
+            logger.warning("Could not read the saved key '%s' (%s)", name, type(exc).__name__)
+            return None
+
+    return lookup
 
 
-def _cancel_leftovers(loop: asyncio.AbstractEventLoop) -> None:
-    pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-    for task in pending:
-        task.cancel()
-    if pending:
-        loop.run_until_complete(asyncio.wait(pending, timeout=LOOP_CLOSE_TIMEOUT_S))
-    for task in pending:
-        if not task.done():
-            logger.warning("Task %s ignored cancellation; abandoned at exit", task.get_name())
-    with contextlib.suppress(Exception):
-        loop.run_until_complete(asyncio.wait_for(loop.shutdown_asyncgens(), LOOP_CLOSE_TIMEOUT_S))
+def _start_ai(
+    settings: NovaSettings, storage: Storage, monitor: ConnectivityMonitor, secrets: SecretStore
+) -> AIService:
+    def status() -> list[tuple[str, str]]:
+        return [
+            ("Connectivity", monitor.describe()),
+            ("Database", "in memory (not saved)" if storage.is_in_memory else "saved on this PC"),
+        ]
+
+    def shown_settings() -> list[tuple[str, str]]:
+        return [
+            ("Local only (no cloud AI)", _on_off(settings.privacy.local_only)),
+            (
+                "AI providers",
+                ", ".join(c.provider_id for c in provider_choices(settings, storage).choices)
+                or "none",
+            ),
+            ("Connectivity checks", monitor.describe()),
+            ("Reduce motion", settings.ui.reduce_motion),
+            ("Tray icon", _on_off(settings.ui.tray_icon)),
+        ]
+
+    plan = provider_choices(settings, storage)
+    built = build_providers(
+        plan.choices,
+        api_key_lookup(secrets),
+        connect_timeout_s=settings.ai.connect_timeout_s,
+        read_timeout_s=settings.ai.read_timeout_s,
+    )
+    problems = (*plan.problems, *built.problems)
+    for problem in problems:
+        logger.warning("AI settings: %s", problem)
+    ai = create_ai_service(
+        providers=built.providers,
+        allowances=built.allowances,
+        local_only=settings.privacy.local_only,
+        connectivity=monitor,
+        store=storage,
+        status=status,
+        settings=shown_settings,
+        problems=problems,
+    )
+    removed = ai.prune_usage()
+    if removed:
+        logger.info("Deleted %d old AI request counts", removed)
+    return ai
+
+
+def refresh_ai_health(services: CoreServices) -> None:
+    """Update the "ai" health entry (provider states change while NOVA runs)."""
+    services.health.set("ai", *services.ai.health())
 
 
 def check_connectivity_once(services: CoreServices) -> None:
@@ -224,6 +316,7 @@ def check_connectivity_once(services: CoreServices) -> None:
         services.health.services["connectivity"].state,
         monitor.describe(),
     )
+    refresh_ai_health(services)
 
 
 def create_kernel(services: CoreServices, modules: Sequence[type[Module]]) -> Kernel:
@@ -260,7 +353,7 @@ def render_summary(services: CoreServices) -> str:
         lines.append("All core services OK.")
     else:
         lines.append(f"Running in {overall.value} mode; see the items above.")
-    lines.append("Use 'nova --run' to keep NOVA running; the desktop UI arrives in M4.")
+    lines.append("Use 'nova --gui' to open the desktop window, or 'nova --run' to run headless.")
     return REDACTOR.redact("\n".join(lines))
 
 
@@ -357,7 +450,22 @@ def render_diagnostics(services: CoreServices, kernel: Kernel | None = None) -> 
         "",
         "Connectivity",
         f"  state          {services.connectivity.describe()}",
+        "",
+        "AI",
+        f"  local only     {_on_off(services.config.settings.privacy.local_only)}",
     ]
+    providers = services.ai.status()
+    if not providers:
+        lines.append("  providers      (none set up: built-in commands only)")
+    for p in providers:
+        state = p.state.value + (f" - {p.reason}" if p.reason else "")
+        lines.append(f"  provider       {p.display_name} ({p.kind.value}): {state}")
+    lines += [f"  PROBLEM        {problem}" for problem in services.ai.problems]
+    notes = privacy_notes([p.provider_id for p in providers])
+    lines += [f"  privacy        {pid}: {note}" for pid, note in notes.items()]
+    lines.append(
+        f"  commands       {', '.join('/' + c for c in services.ai.responder.command_names)}"
+    )
     if kernel is not None:
         lines += render_kernel(kernel)
     lines += [
@@ -393,6 +501,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="run NOVA headless until Ctrl+C (exit code 0 = clean shutdown, 1 = problems "
         "while stopping, 2 = data folder unusable, 130 = second Ctrl+C during shutdown)",
     )
+    mode.add_argument(
+        "--gui",
+        action="store_true",
+        help="open the desktop window; closing it stops NOVA (exit code 0 = clean shutdown, "
+        "1 = problems while stopping, 2 = data folder unusable, 3 = the window could not "
+        "be shown, 130 = second Ctrl+C during shutdown)",
+    )
+    ids = ", ".join(known_provider_ids())
+    mode.add_argument(
+        "--set-key",
+        metavar="ID",
+        help=f"save the API key of a cloud AI service ({ids}) in Windows Credential "
+        "Manager; the key is typed hidden and never stored anywhere else",
+    )
+    mode.add_argument("--remove-key", metavar="ID", help="delete a saved API key")
+    mode.add_argument(
+        "--test-provider",
+        metavar="ID",
+        help="send one request to check that a saved key works (exit code 0 = it works)",
+    )
+    mode.add_argument(
+        "--ask",
+        metavar="TEXT",
+        help="send one message and print the reply (exit code 0 = answered); "
+        "commands such as /help are answered without AI",
+    )
     return parser
 
 
@@ -426,6 +560,214 @@ def run(
         return EXIT_OK
     finally:
         services.close()
+
+
+# ---------------------------------------------------------------------- AI commands (M6)
+
+SecretReader = Callable[[str], str]
+
+
+def _unknown_provider(provider_id: str) -> str | None:
+    if provider_id in known_provider_ids():
+        return None
+    return f"Unknown AI provider '{provider_id}'. Known: {', '.join(known_provider_ids())}."
+
+
+def _ai_command(
+    environ: Mapping[str, str] | None,
+    secret_store_factory: SecretStoreFactory,
+    action: Callable[[CoreServices], int],
+) -> int:
+    try:
+        services = start_core_services(environ=environ, secret_store_factory=secret_store_factory)
+    except DataPathError as exc:
+        print(f"{APP_NAME} cannot start: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+    try:
+        return action(services)
+    finally:
+        services.close()
+
+
+def set_key(
+    provider_id: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    secret_store_factory: SecretStoreFactory = open_secret_store,
+    read_secret: SecretReader = getpass.getpass,
+    out: TextIO | None = None,
+) -> int:
+    """``nova --set-key <id>``: save a provider's API key in Windows Credential Manager.
+    The key is typed without being shown, and is never written anywhere else."""
+    stream = out or sys.stdout
+    unknown = _unknown_provider(provider_id)
+    if unknown:
+        print(unknown, file=stream)
+        return EXIT_DEGRADED
+
+    def action(services: CoreServices) -> int:
+        found = preset(provider_id)
+        name = found.display_name if found else provider_id
+        if not services.secrets.available:
+            print(
+                f"Cannot save the key: {services.secrets.unavailable_reason}. Nothing was saved.",
+                file=stream,
+            )
+            return EXIT_DEGRADED
+        if found:
+            print(f"Get a free key at {found.key_page}", file=stream)
+        try:
+            value = read_secret(f"API key for {name} (typing is hidden, Enter to finish): ")
+        except (EOFError, KeyboardInterrupt):
+            print("\nNothing saved.", file=stream)
+            return EXIT_DEGRADED
+        value = value.strip()
+        if not value:
+            print("Nothing saved (the key was empty).", file=stream)
+            return EXIT_DEGRADED
+        try:
+            services.secrets.set(key_name(provider_id), value)
+        except NovaError as exc:
+            message = REDACTOR.redact(f"The key was not saved: {exc}")
+            print(message.replace(value, "[REDACTED]"), file=stream)
+            return EXIT_DEGRADED
+        finally:
+            del value
+        print(f"The key for {name} is saved in Windows Credential Manager.", file=stream)
+        if provider_id not in services.config.settings.ai.providers:
+            print(
+                f"NOVA will use {name} once '{provider_id}' is listed in [ai] providers in "
+                f"{services.paths.config_file}",
+                file=stream,
+            )
+        return EXIT_OK
+
+    return _ai_command(environ, secret_store_factory, action)
+
+
+def remove_key(
+    provider_id: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    secret_store_factory: SecretStoreFactory = open_secret_store,
+    out: TextIO | None = None,
+) -> int:
+    """``nova --remove-key <id>``: delete a provider's API key from Credential Manager."""
+    stream = out or sys.stdout
+    unknown = _unknown_provider(provider_id)
+    if unknown:
+        print(unknown, file=stream)
+        return EXIT_DEGRADED
+
+    def action(services: CoreServices) -> int:
+        if not services.secrets.available:
+            print(f"Cannot remove the key: {services.secrets.unavailable_reason}.", file=stream)
+            return EXIT_DEGRADED
+        try:
+            removed = services.secrets.delete(key_name(provider_id))
+        except NovaError as exc:
+            print(REDACTOR.redact(f"The key was not removed: {exc}"), file=stream)
+            return EXIT_DEGRADED
+        print("The key was removed." if removed else "No key was saved.", file=stream)
+        return EXIT_OK
+
+    return _ai_command(environ, secret_store_factory, action)
+
+
+def check_provider(
+    provider_id: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    secret_store_factory: SecretStoreFactory = open_secret_store,
+    out: TextIO | None = None,
+) -> int:
+    """``nova --test-provider <id>``: one explicit request to check the key works."""
+    stream = out or sys.stdout
+    unknown = _unknown_provider(provider_id)
+    if unknown:
+        print(unknown, file=stream)
+        return EXIT_DEGRADED
+
+    def action(services: CoreServices) -> int:
+        settings = services.config.settings
+        if settings.privacy.local_only:
+            print(
+                "Local only is on: NOVA contacts no cloud AI service. Nothing was sent.",
+                file=stream,
+            )
+            return EXIT_DEGRADED
+        options = settings.ai.provider.get(provider_id, AIProviderOptions())
+        built = build_providers(
+            [ProviderChoice(provider_id, options.model, options.daily_requests)],
+            api_key_lookup(services.secrets),
+            connect_timeout_s=settings.ai.connect_timeout_s,
+            read_timeout_s=settings.ai.read_timeout_s,
+        )
+        if not built.providers:
+            print("; ".join(built.problems), file=stream)
+            return EXIT_DEGRADED
+        provider = built.providers[0]
+        problem = provider.setup_problem()
+        if problem:
+            print(f"{problem}\nNothing was sent.", file=stream)
+            return EXIT_DEGRADED
+        print(f"Asking {provider.display_name} whether the key works...", file=stream)
+        health = run_event_loop(provider.health_check)
+        verdicts = {
+            "available": "OK: the key works.",
+            "unauthenticated": "The key was refused. Save a new one with nova --set-key.",
+        }
+        print(verdicts.get(health.value, "The service could not be reached."), file=stream)
+        return EXIT_OK if health.value == "available" else EXIT_DEGRADED
+
+    return _ai_command(environ, secret_store_factory, action)
+
+
+def ask(
+    text: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    secret_store_factory: SecretStoreFactory = open_secret_store,
+    out: TextIO | None = None,
+) -> int:
+    """``nova --ask "..."``: one message, the reply streamed to the console. Each reply
+    is labelled with who wrote it: an AI service, or NOVA itself (never AI)."""
+    stream = out or sys.stdout
+
+    def action(services: CoreServices) -> int:
+        check_connectivity_once(services)
+
+        async def converse() -> int:
+            writer: str | None = "?"  # nothing printed yet
+            by_ai = False
+            try:
+                async for part in services.ai.reply(text):
+                    if part.provider_id != writer:
+                        writer = part.provider_id
+                        found = preset(writer) if writer else None
+                        label = found.display_name if found else (writer or "NOVA, not AI")
+                        print(f"[{label}]", file=stream)
+                    by_ai = by_ai or part.by_ai
+                    print(part.text, end="", file=stream, flush=True)
+            except ReplyInterruptedError as exc:
+                print(f"\n[The reply was cut off: {exc.cause}]", file=stream)
+                return EXIT_DEGRADED
+            except ContentRejectedError as exc:
+                print(f"[{exc}]", file=stream)
+                return EXIT_DEGRADED
+            except AIError as exc:
+                print(f"[{exc}]", file=stream)
+                return EXIT_DEGRADED
+            except ValueError as exc:
+                print(str(exc), file=stream)
+                return EXIT_DEGRADED
+            print(file=stream)
+            is_command = services.ai.responder.is_command(text)
+            return EXIT_OK if by_ai or is_command else EXIT_DEGRADED
+
+        return run_event_loop(converse)
+
+    return _ai_command(environ, secret_store_factory, action)
 
 
 # ---------------------------------------------------------------------- headless run
@@ -593,23 +935,190 @@ def run_headless(
             summary = run_event_loop(lambda: _serve(kernel, stream))
         except KeyboardInterrupt:
             return _after_second_interrupt(kernel, services, stream, hard_exit)
-        # Re-check after the loop has closed: are threads still alive *now*?
-        stuck = kernel.busy_threads_blocking_exit()
-        if summary.deadline_exceeded and stuck:
-            deadline_s = services.config.settings.kernel.shutdown_timeout_s
-            _forced_exit(services, stuck, f"after the {deadline_s:g}s shutdown deadline", hard_exit)
-        failed = [s.name for s in kernel.modules.statuses() if s.state is ModuleState.FAILED]
-        if summary.clean and not failed:
-            print(f"{APP_NAME} stopped cleanly.", file=stream, flush=True)
-            return EXIT_OK
-        print(f"{APP_NAME} stopped with problems:", file=stream)
-        for line in summary.lines()[1:]:
-            print(REDACTOR.redact(line), file=stream)
-        for name in failed:
-            print(f"  module failed: {name}", file=stream)
-        stream.flush()
-        return EXIT_DEGRADED
+        return _finish_shutdown(kernel, services, summary, stream, hard_exit)
     finally:
+        services.close()
+
+
+def _finish_shutdown(
+    kernel: Kernel,
+    services: CoreServices,
+    summary: ShutdownSummary,
+    stream: TextIO | None,
+    hard_exit: Callable[[int], NoReturn],
+) -> int:
+    """After the kernel stopped: forced exit if a thread is stuck, else report (0 or 1)."""
+    # Re-check after the loop has closed: are threads still alive *now*?
+    stuck = kernel.busy_threads_blocking_exit()
+    if summary.deadline_exceeded and stuck:
+        deadline_s = services.config.settings.kernel.shutdown_timeout_s
+        _forced_exit(services, stuck, f"after the {deadline_s:g}s shutdown deadline", hard_exit)
+    failed = [s.name for s in kernel.modules.statuses() if s.state is ModuleState.FAILED]
+    if summary.clean and not failed:
+        print(f"{APP_NAME} stopped cleanly.", file=stream, flush=True)
+        return EXIT_OK
+    print(f"{APP_NAME} stopped with problems:", file=stream)
+    for line in summary.lines()[1:]:
+        print(REDACTOR.redact(line), file=stream)
+    for name in failed:
+        print(f"  module failed: {name}", file=stream)
+    if stream is not None:
+        stream.flush()
+    return EXIT_DEGRADED
+
+
+# ---------------------------------------------------------------------- desktop UI
+
+UiMain = Callable[[Backend], int]
+GUI_STATUS_INTERVAL_S = 1.0
+GUI_KERNEL_START_WAIT_S = 0.0  # the window shows at once; it displays "starting" meanwhile
+# The kernel thread finishes within the shutdown deadline plus loop close (bounded) and
+# this margin; if it does not, the process still ends (daemon thread, forced exit rules).
+GUI_KERNEL_JOIN_MARGIN_S = 2 * LOOP_CLOSE_TIMEOUT_S + 3.0
+
+
+class _GuiSignals:
+    """Ctrl+C / SIGTERM / Ctrl+Break while the window is open (main thread only).
+
+    The handlers do no logging and take no locks: they only ask the kernel to stop
+    (thread-safe). The window closes itself when it sees the STOPPING phase. A second
+    Ctrl+C ends the wait for the kernel and takes the exit-130 path of ADR-0004.
+    Python runs these handlers between bytecodes, so the UI keeps a short wake-up timer
+    while Qt's event loop runs.
+    """
+
+    def __init__(self, host: KernelThread) -> None:
+        self._host = host
+        self.ctrl_c_presses = 0
+        self._previous: dict[int, object] = {}
+
+    @property
+    def interrupted_twice(self) -> bool:
+        return self.ctrl_c_presses >= 2
+
+    def _handler(self, signum: int, frame: object) -> None:
+        if signum == signal.SIGINT:
+            self.ctrl_c_presses += 1
+        self._host.request_stop(f"signal {signal.Signals(signum).name}")
+
+    def install(self) -> None:
+        wanted = [signal.SIGINT, signal.SIGTERM]
+        sigbreak = getattr(signal, "SIGBREAK", None)  # Windows only
+        if sigbreak is not None:
+            wanted.append(sigbreak)
+        for sig in wanted:
+            with contextlib.suppress(ValueError, OSError):  # ValueError: not the main thread
+                self._previous[sig] = signal.signal(sig, self._handler)
+
+    def restore(self) -> None:
+        for sig, old in self._previous.items():
+            with contextlib.suppress(ValueError, OSError, TypeError):
+                signal.signal(sig, old)  # pyright: ignore[reportArgumentType]
+
+
+def desktop_ui(backend: Backend) -> int:
+    """The real window. Qt is imported only here, only for ``--gui``: ``nova``,
+    ``--diagnose`` and ``--run`` never load it."""
+    try:
+        from nova.ui.application import run as run_window  # lazy on purpose
+    except ImportError as exc:  # e.g. Qt's system libraries are missing on Linux
+        raise UiUnavailableError(f"the Qt libraries could not be loaded: {exc}") from exc
+    return run_window(backend)
+
+
+def create_chat_runtime(services: CoreServices, kernel: Kernel, host: KernelThread) -> ChatRuntime:
+    """The chat window's link to the AI layer. All AI work runs on the kernel thread."""
+
+    def spawn(coro: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
+        return kernel.supervisor.spawn(coro, owner="chat", name=name)
+
+    return ChatRuntime(
+        engine=ChatEngine(lambda: services.ai, services.storage),
+        service=lambda: services.ai,
+        storage=services.storage,
+        settings=services.config.settings,
+        vault=services.secrets,
+        key_lookup=api_key_lookup(services.secrets),
+        submit=host.call_soon,
+        spawn=spawn,
+    )
+
+
+def run_gui(
+    *,
+    ui_main: UiMain,
+    environ: Mapping[str, str] | None = None,
+    modules: Sequence[type[Module]] = BUILTIN_MODULES,
+    hard_exit: Callable[[int], NoReturn] = os._exit,
+    status_interval_s: float = GUI_STATUS_INTERVAL_S,
+) -> int:
+    """``nova --gui``: the kernel on its own thread, the window on the main thread.
+
+    Exit codes: 0 clean shutdown; 1 stopped with problems (including the bounded forced
+    exit when a worker thread is stuck at the deadline); 2 data folder unusable; 3 the
+    GUI could not start (``UiUnavailableError``); 130 a second Ctrl+C in the console.
+    """
+    stream = sys.stdout
+    try:
+        services = start_core_services(environ=environ)
+    except DataPathError as exc:
+        print(f"{APP_NAME} cannot start: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+    kernel = create_kernel(services, modules)
+    host = KernelThread(kernel, tick_interval_s=status_interval_s)
+    chat = create_chat_runtime(services, kernel, host)
+    backend = CoreUiBackend(
+        health=services.health,
+        kernel=kernel,
+        connectivity=services.connectivity,
+        settings=services.config.settings,
+        storage=services.storage,
+        data_folder=services.paths.home,
+        app_name=APP_NAME,
+        version=__version__,
+        phase=lambda: host.phase,
+        config_file=services.paths.config_file,
+        config_sources=services.config.sources,
+        config_problems=(*services.config.errors, *services.config.warnings),
+        chat=chat,
+    )
+
+    def tick() -> None:
+        refresh_ai_health(services)
+        chat.refresh_providers()
+        backend.refresh()
+
+    host.on_tick = tick
+    signals = _GuiSignals(host)
+    signals.install()
+    try:
+        backend.refresh()  # the first snapshot ("starting"), before the kernel thread runs
+        host.start(GUI_KERNEL_START_WAIT_S)
+        gui_failed = False
+        try:
+            ui_main(backend)
+        except UiUnavailableError as exc:
+            gui_failed = True
+            logger.error("The desktop UI could not start: %s", exc)
+            reason = REDACTOR.redact(str(exc))
+            print(f"{APP_NAME}: the window could not be shown: {reason}", file=sys.stderr)
+        host.request_stop("GUI could not start" if gui_failed else "window closed")
+        deadline_s = services.config.settings.kernel.shutdown_timeout_s
+        summary = host.join(
+            deadline_s + GUI_KERNEL_JOIN_MARGIN_S, lambda: signals.interrupted_twice
+        )
+        if signals.interrupted_twice:
+            return _after_second_interrupt(kernel, services, stream, hard_exit)
+        if summary is None:
+            logger.error("The kernel thread did not finish within %gs", deadline_s)
+            stuck = kernel.busy_threads_blocking_exit()
+            if stuck:
+                _forced_exit(services, stuck, "after the kernel thread did not finish", hard_exit)
+            return EXIT_DEGRADED
+        code = _finish_shutdown(kernel, services, summary, stream, hard_exit)
+        return EXIT_GUI_UNAVAILABLE if gui_failed else code
+    finally:
+        signals.restore()
         services.close()
 
 
@@ -619,4 +1128,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     _harden_console()
     if args.run:
         return run_headless()
+    if args.gui:
+        return run_gui(ui_main=desktop_ui)
+    if args.set_key:
+        return set_key(args.set_key)
+    if args.remove_key:
+        return remove_key(args.remove_key)
+    if args.test_provider:
+        return check_provider(args.test_provider)
+    if args.ask is not None:
+        return ask(args.ask)
     return run(diagnose=args.diagnose)

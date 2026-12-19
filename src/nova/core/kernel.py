@@ -154,6 +154,11 @@ class Kernel:
     def summary(self) -> ShutdownSummary | None:
         return self._summary
 
+    @property
+    def shutdown_requested(self) -> bool:
+        """True once a shutdown was requested (by a signal, the UI or ``stop()``)."""
+        return bool(self._shutdown_reason) or self._summary is not None
+
     def _bind_loop(self) -> asyncio.Event:
         loop = asyncio.get_running_loop()
         if self._loop is None:
@@ -328,5 +333,10 @@ class Kernel:
         )
 
     def busy_threads_blocking_exit(self) -> list[str]:
-        """Worker threads that are alive right now and would keep Python from exiting."""
-        return [str(t) for t in self.supervisor.busy_threads() if not t.daemon]
+        """Worker threads that are alive right now and would keep Python from exiting.
+
+        Every busy worker counts, daemon or not: ``concurrent.futures`` joins all executor
+        threads at interpreter exit without a timeout. (Workers started from a daemon
+        thread, such as the GUI's kernel thread, inherit the daemon flag.)
+        """
+        return [str(t) for t in self.supervisor.busy_threads()]

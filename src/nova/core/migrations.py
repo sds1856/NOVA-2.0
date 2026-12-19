@@ -2,7 +2,7 @@
 
 The schema version lives in SQLite's built-in ``PRAGMA user_version``. Migrations are
 append-only: a released migration is never edited; later milestones add new ones
-(chat history in M7, quota counters in M5, memory in a later phase).
+(usage counters in M5, chat history in M7, memory in a later phase).
 """
 
 from __future__ import annotations
@@ -52,6 +52,43 @@ MIGRATIONS: tuple[Migration, ...] = (
             ") STRICT",
         ),
         _v1_seed,
+    ),
+    Migration(
+        2,
+        "usage counters (e.g. AI requests per provider per day)",
+        (
+            # Counts only: a counter name, a period such as a date, and a number. Never
+            # message text or anything the user wrote.
+            "CREATE TABLE usage_counters ("
+            " counter TEXT NOT NULL, period TEXT NOT NULL, count INTEGER NOT NULL,"
+            " updated_at TEXT NOT NULL, PRIMARY KEY (counter, period)"
+            ") STRICT",
+        ),
+    ),
+    Migration(
+        3,
+        "chat history: conversations and their messages",
+        (
+            # The user's conversations, on this PC only. Kept until the user deletes them
+            # (or for [history] keep_days). Never API keys: messages containing a saved
+            # key are refused before they are stored.
+            "CREATE TABLE conversations ("
+            " id INTEGER PRIMARY KEY, title TEXT NOT NULL,"
+            " created_at TEXT NOT NULL, updated_at TEXT NOT NULL"
+            ") STRICT",
+            "CREATE TABLE chat_messages ("
+            " id INTEGER PRIMARY KEY,"
+            " conversation_id INTEGER NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,"
+            " role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'nova')),"
+            " content TEXT NOT NULL,"
+            " provider_id TEXT,"
+            " state TEXT NOT NULL"
+            "  CHECK (state IN ('complete', 'streaming', 'stopped', 'interrupted', 'failed')),"
+            " created_at TEXT NOT NULL, updated_at TEXT NOT NULL"
+            ") STRICT",
+            "CREATE INDEX chat_messages_by_conversation ON chat_messages (conversation_id, id)",
+            "CREATE INDEX conversations_by_update ON conversations (updated_at)",
+        ),
     ),
 )
 
