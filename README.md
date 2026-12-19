@@ -255,9 +255,13 @@ src/nova/
     offline.py        built-in commands without AI (/help, /time, ...); honest "AI unavailable"
     service.py        the one entry point: commands, routed replies, the "ai" health entry
     chat.py           conversations: history, streamed replies, Stop, retry, context (ADR-0009)
+    benchmark.py      local AI benchmark: timings, memory, CPU, report (no default model chosen)
     providers/        the only code that names AI services (ADR-0008)
       chat_completions.py  one HTTP adapter for every service (streaming, errors, no key = no traffic)
       presets.py      Groq, Gemini, OpenRouter: address, default model, free-only rules, privacy
+      local.py        the local AI server: started only through the Process Supervisor on
+                      127.0.0.1 with a fresh random port and key each start, port-owner and
+                      peer checks, idle unload (not wired into chat until M8.9)
   platform/         local AI support (M8; never imports secrets, the AI layer or the UI)
     resources.py      inference slots and memory/CPU pressure; reads only while a worker runs
     processes.py      Process Supervisor: the only place that starts programs; pinned hashes,
@@ -266,15 +270,18 @@ src/nova/
     netguard.py       worker network layers (ADR-0011): in-worker guard, connection
                       monitor, Standard/Hardened mode texts, firewall state check
     elevation.py      Hardened mode: one UAC prompt, after consent, to add firewall rules
+    loopback.py       free 127.0.0.1 ports and which process listens on one (never sends)
     models.py         Model Manager: reviewed catalogue, per-download consent, resume,
-                      SHA-256 check before a file is used
-    catalogue.toml    reviewed model and worker files (empty until M8.5)
+                      SHA-256 check before a file is used, pinned files from a verified zip
+    catalogue.toml    reviewed model and worker files (still empty: entries need the owner's
+                      review of pinned hashes)
   modules/          features (chat; later voice, memory, vision, PC control)
     builtin.py        the explicit list of built-in modules (no plugins)
   runtime/          Qt-free bridge between core and window:
     kernel_thread.py  runs the kernel on its own thread and asyncio loop
     ui_backend.py     status snapshots, UI preferences, read-only configuration
     chat_runtime.py   chat and AI-service settings for the window, across threads
+  local_cli.py      console commands: --download-model, --benchmark-local, --benchmark-report
   ui/               PySide6 desktop UI (imports only nova.ui; see ADR-0006)
     contracts.py      what the window may know: Backend protocol, frozen snapshots
     application.py    the window session; tray.py: tray icon
@@ -293,6 +300,7 @@ docs/ai-providers.md  set-up, privacy, limits and troubleshooting of the cloud A
 docs/windows-manual-checklist.md   what a person checks on real Windows before a merge
 scripts/verify-m4-m7.ps1           runs every automatable M4-M7 check on a Windows PC
 scripts/verify-m4.ps1              the earlier M4-only version (kept for comparison)
+scripts/bench-m8.ps1               the local AI benchmark on the owner's PC (C:\nova-verify\bench-m8)
 ```
 
 ## Dependencies and licenses

@@ -19,7 +19,8 @@ import httpx
 import psutil
 import pytest
 
-from nova.ai.errors import ProviderUnavailableError
+from nova.ai.errors import NoProviderAvailableError, ProviderUnavailableError
+from nova.ai.providers.chat_completions import ChatCompletionsProvider
 from nova.ai.providers.local import (
     LLAMA_SERVER_OPTIONS,
     WORKER_NAME,
@@ -33,6 +34,8 @@ from nova.ai.providers.local import (
     llama_server_options,
     llama_server_spec,
 )
+from nova.ai.providers.presets import PRESETS
+from nova.ai.router import AIRouter, ProviderState
 from nova.ai.types import ChatMessage, ChatOptions, ProviderHealth, ProviderKind, Role
 from nova.core.audit import AuditLog
 from nova.core.secret_store import UnavailableSecretStore
@@ -501,3 +504,63 @@ class TestPortOwnership:
         with pytest.raises(ProviderUnavailableError, match="could not check which program"):
             await ask(provider)
         assert not server.is_running()
+
+
+# ---------------------------------------------------------------- S26: local only
+
+
+class TestLocalOnly:
+    """S26: with ``privacy.local_only`` on, the router uses the local server and never
+    contacts a cloud service, not even when the local server fails."""
+
+    def cloud(self) -> tuple[ChatCompletionsProvider, list[httpx.Request]]:
+        sent: list[httpx.Request] = []
+
+        def record(request: httpx.Request) -> httpx.Response:
+            sent.append(request)
+            return httpx.Response(500)
+
+        found = PRESETS["groq"]
+        provider = ChatCompletionsProvider(
+            "groq",
+            display_name=found.display_name,
+            endpoint=found.endpoint,
+            key=lambda: SessionKey(),
+            transport=httpx.MockTransport(record),
+        )
+        return provider, sent
+
+    async def routed(self, router: AIRouter) -> tuple[str, set[str]]:
+        text, ids = "", set[str]()
+        async for chunk in router.chat([ChatMessage(Role.USER, "hello")]):
+            text += chunk.text
+            ids.add(chunk.provider_id)
+        return text, ids
+
+    async def test_local_answers_and_cloud_is_never_contacted(self, rig: Rig) -> None:
+        cloud, sent = self.cloud()
+        router = AIRouter([cloud, LocalProvider(rig.server())], local_only=True)
+        states = {s.provider_id: s.state for s in router.status()}
+        assert states == {"groq": ProviderState.LOCAL_ONLY, "local": ProviderState.READY}
+        text, ids = await self.routed(router)
+        assert text == f"Local reply to 1 message(s) from {ALIAS}"
+        assert ids == {"local"}
+        assert sent == []
+
+    async def test_a_failing_local_server_does_not_fall_back_to_cloud(self, rig: Rig) -> None:
+        cloud, sent = self.cloud()
+        server = rig.server(model=model_file(rig.tmp_path, exit_at_start=3))
+        router = AIRouter([LocalProvider(server), cloud], local_only=True)
+        with pytest.raises(NoProviderAvailableError) as caught:
+            await self.routed(router)
+        assert "stopped while loading the model" in caught.value.reasons["local"]
+        assert caught.value.reasons["groq"] == "Cloud AI is turned off (local only)"
+        assert sent == []
+
+    async def test_with_only_cloud_services_it_says_so(self) -> None:
+        cloud, sent = self.cloud()
+        router = AIRouter([cloud], local_only=True)
+        with pytest.raises(NoProviderAvailableError) as caught:
+            await self.routed(router)
+        assert caught.value.reasons == {"groq": "Cloud AI is turned off (local only)"}
+        assert sent == []
