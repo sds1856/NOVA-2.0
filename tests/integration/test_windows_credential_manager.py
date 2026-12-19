@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import uuid
 
@@ -48,3 +49,32 @@ def test_local_machine_persistence_is_set() -> None:
     from win32ctypes.pywin32 import win32cred  # type: ignore[import-not-found]
 
     assert backend.persist == win32cred.CRED_PERSIST_LOCAL_MACHINE  # type: ignore[attr-defined]
+
+
+def test_real_credential_manager_signing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sign/verify and markers on the real backend, under a unique test-only service name.
+
+    The prefix is changed so this never creates, reads or replaces the integrity key or
+    markers of a real NOVA installation on the PC running the tests.
+    """
+    import keyring
+
+    import nova.core.secret_store as module
+    from nova.core.integrity import MARKER_AUDIT_HEAD, PURPOSE_AUDIT_CHAIN, PURPOSE_CONSENT_GRANT
+
+    prefix = f"NOVA 2.0 test {uuid.uuid4().hex[:12]}"
+    monkeypatch.setattr(module, "SERVICE_PREFIX", prefix)
+    store = open_secret_store()
+    assert store.available, store.unavailable_reason
+    backend = keyring.get_keyring()
+    try:
+        signature = store.sign(PURPOSE_CONSENT_GRANT, b"ci data")
+        assert store.verify(PURPOSE_CONSENT_GRANT, b"ci data", signature)
+        assert not store.verify(PURPOSE_AUDIT_CHAIN, b"ci data", signature)
+        store.write_marker(MARKER_AUDIT_HEAD, "1:abcd")
+        assert store.read_marker(MARKER_AUDIT_HEAD) == "1:abcd"
+    finally:
+        for name in ("nova/integrity-key", f"nova/marker/{MARKER_AUDIT_HEAD}"):
+            with contextlib.suppress(Exception):  # already absent
+                backend.delete_password(f"{prefix}/{name}", "nova")
+    assert not store.verify(PURPOSE_CONSENT_GRANT, b"ci data", signature)

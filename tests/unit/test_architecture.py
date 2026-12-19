@@ -872,3 +872,64 @@ def test_provider_names_appear_only_in_the_adapters() -> None:
         if PROVIDER_NAMES.search(line)
     ]
     assert not offenders, offenders
+
+
+# ---------------------------------------------------------------- integrity signing (M8)
+
+# Only the secret store implements signing, and only the audit log and the Permission
+# Broker use it (ADR-0010 section 3a). The bootstrap hands them the store as a Signer.
+SIGNING_CALLS = frozenset({"sign", "verify", "read_marker", "write_marker"})
+SIGNING_ALLOWED = (CORE / "secret_store.py", CORE / "audit.py", CORE / "consent.py")
+INTEGRITY_MODULE = "nova.core.integrity"
+INTEGRITY_IMPORT_ALLOWED = (*SIGNING_ALLOWED, SRC / "app.py")
+
+
+def find_signing_calls(source: str) -> list[str]:
+    """Every call of ``<something>.sign/verify/read_marker/write_marker(...)``."""
+    return [
+        f"line {node.lineno}: .{node.func.attr}()"
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in SIGNING_CALLS
+    ]
+
+
+def test_signing_is_used_only_by_audit_and_consent() -> None:
+    offenders = [
+        f"{path.relative_to(SRC)} {finding}"
+        for path in python_files(SRC)
+        if path not in SIGNING_ALLOWED
+        for finding in find_signing_calls(path.read_text(encoding="utf-8"))
+    ]
+    assert not offenders, offenders
+
+
+def test_integrity_contract_imported_only_where_signing_is_allowed() -> None:
+    offenders = [
+        str(path.relative_to(SRC))
+        for path in python_files(SRC)
+        if path not in INTEGRITY_IMPORT_ALLOWED and INTEGRITY_MODULE in imported_modules(path)
+    ]
+    assert not offenders, offenders
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "store.sign('consent.grant.v1', b'x')",
+        "signer.verify(p, d, s)",
+        "self._signer.write_marker('audit.head', '1:ab')",
+        "x = s.read_marker('consent.epoch')",
+    ],
+)
+def test_signing_call_detector_flags(snippet: str) -> None:
+    assert find_signing_calls(snippet)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    ["httpx.Client(verify=True)", "sign = 1", "def verify(self): ...", "obj.signature"],
+)
+def test_signing_call_detector_ignores(snippet: str) -> None:
+    assert not find_signing_calls(snippet)

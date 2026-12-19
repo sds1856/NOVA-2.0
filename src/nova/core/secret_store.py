@@ -16,10 +16,17 @@
   running process, Python offers no isolation: code running in NOVA can read any value.
 * Every loaded or saved value is registered with the redactor, so it is masked in logs.
 * Only secret *names* are recorded locally (in the database's ``secret_index``).
+* Integrity signing (ADR-0010 section 3a): :meth:`KeyringSecretStore.sign` and
+  :meth:`~KeyringSecretStore.verify` compute HMAC-SHA256 **inside** the store with a
+  32-byte key kept as its own Credential Manager entry. No method returns that key; the
+  ``nova/`` names it lives under are refused by ``get``/``set``/``delete``/``has``.
+  Without Credential Manager, ``sign`` raises and ``verify`` returns False (fail closed).
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import inspect
 import logging
 import re
@@ -36,6 +43,12 @@ from nova.core.errors import (
     SecretStoreError,
     SecretStoreUnavailableError,
 )
+from nova.core.integrity import (
+    SIGNATURE_BYTES,
+    check_marker,
+    check_purpose,
+    signing_message,
+)
 from nova.core.redaction import REDACTOR, Redactor
 
 logger = logging.getLogger("nova.core.secrets")
@@ -47,6 +60,12 @@ MAX_SECRET_BYTES = 2560  # Windows CRED_MAX_CREDENTIAL_BLOB_SIZE; keyring stores
 _SECRET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$")
 _MAX_SECRET_ID_LENGTH = 128
 APPROVED_BACKEND = "keyring.backends.Windows.WinVaultKeyring"
+
+# Internal entries (never readable through get/set/delete/has).
+RESERVED_PREFIX = "nova/"
+_SIGNING_KEY_ID = "nova/integrity-key"
+_MARKER_PREFIX = "nova/marker/"
+_SIGNING_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 # Modules allowed to call SecretValue.reveal_for_request(), checked at call time.
@@ -188,6 +207,10 @@ class SecretStore(Protocol):
     def set(self, secret_id: str, value: str) -> None: ...
     def delete(self, secret_id: str) -> bool: ...
     def has(self, secret_id: str) -> bool: ...
+    def sign(self, purpose: str, data: bytes) -> bytes: ...
+    def verify(self, purpose: str, data: bytes, signature: bytes) -> bool: ...
+    def read_marker(self, name: str) -> str | None: ...
+    def write_marker(self, name: str, value: str) -> None: ...
 
 
 # ------------------------------------------------------------------ validation
@@ -198,6 +221,11 @@ def validate_secret_id(secret_id: str) -> None:
         raise SecretStoreError(
             "Invalid secret name",
             detail="use lowercase letters, digits, '.', '_', '-' and '/' (e.g. provider/name)",
+        )
+    if secret_id.startswith(RESERVED_PREFIX):
+        raise SecretStoreError(
+            "This secret name is reserved for NOVA's own use",
+            detail=f"names starting with '{RESERVED_PREFIX}' cannot be read or changed",
         )
 
 
@@ -246,6 +274,12 @@ class KeyringSecretStore:
     @property
     def available(self) -> bool:
         return True
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("the secret store cannot be pickled or serialized")
+
+    def __repr__(self) -> str:
+        return f"KeyringSecretStore(backend={self.backend_name!r})"
 
     @property
     def backend_name(self) -> str:
@@ -312,6 +346,77 @@ class KeyringSecretStore:
     def has(self, secret_id: str) -> bool:
         return self.get(secret_id) is not None
 
+    # ------------------------------------------------------------- integrity signing
+
+    def _read_internal(self, name: str) -> str | None:
+        return self._backend.get_password(self._service(name), ACCOUNT_NAME)
+
+    def _signing_key(self, *, create: bool) -> bytes | None:
+        """The HMAC key, read fresh from Credential Manager on every use.
+
+        Reading it each time means a deleted or replaced key takes effect at once (every
+        stored signature then fails), and no long-lived copy stays in memory.
+        """
+        text = self._read_internal(_SIGNING_KEY_ID)
+        if text is None and create:
+            new = token_bytes(32).hex()
+            self._redactor.register(new, "integrity key")
+            self._backend.set_password(  # pyright: ignore[reportUnknownMemberType]
+                self._service(_SIGNING_KEY_ID), ACCOUNT_NAME, new
+            )
+            logger.info("Created the integrity signing key in %s", self.backend_name)
+            text = self._read_internal(_SIGNING_KEY_ID)
+        if text is None:
+            return None
+        self._redactor.register(text, "integrity key")
+        if not _SIGNING_KEY_RE.match(text):
+            raise SecretStoreError("The integrity signing key in Credential Manager is damaged")
+        return bytes.fromhex(text)
+
+    def sign(self, purpose: str, data: bytes) -> bytes:
+        """HMAC-SHA256 of ``signing_message(purpose, data)``; creates the key on first use."""
+        check_purpose(purpose)
+        try:
+            key = self._signing_key(create=True)
+        except SecretStoreError:
+            raise
+        except Exception as exc:
+            self._error("use", "integrity key", exc)
+        if key is None:  # pragma: no cover - the backend lost the key it just saved
+            raise SecretStoreError("The integrity signing key could not be created")
+        return hmac.new(key, signing_message(purpose, data), hashlib.sha256).digest()
+
+    def verify(self, purpose: str, data: bytes, signature: bytes) -> bool:
+        """True only for a valid signature for this purpose; False on any failure."""
+        check_purpose(purpose)
+        if len(signature) != SIGNATURE_BYTES:
+            return False
+        try:
+            key = self._signing_key(create=False)
+        except Exception as exc:  # unreadable or damaged key: fail closed
+            logger.warning("Integrity check failed closed (%s)", type(exc).__name__)
+            return False
+        if key is None:
+            return False
+        expected = hmac.new(key, signing_message(purpose, data), hashlib.sha256).digest()
+        return hmac.compare_digest(expected, bytes(signature))
+
+    def read_marker(self, name: str) -> str | None:
+        check_marker(name)
+        try:
+            return self._read_internal(_MARKER_PREFIX + name)
+        except Exception as exc:
+            self._error("read", f"marker {name}", exc)
+
+    def write_marker(self, name: str, value: str) -> None:
+        check_marker(name, value)
+        try:
+            self._backend.set_password(  # pyright: ignore[reportUnknownMemberType]
+                self._service(_MARKER_PREFIX + name), ACCOUNT_NAME, value
+            )
+        except Exception as exc:
+            self._error("save", f"marker {name}", exc)
+
 
 class UnavailableSecretStore:
     """Used when no secure backend exists. Every operation refuses; nothing is ever saved."""
@@ -348,6 +453,22 @@ class UnavailableSecretStore:
         self._refuse()
 
     def has(self, secret_id: str) -> bool:
+        self._refuse()
+
+    def sign(self, purpose: str, data: bytes) -> bytes:
+        check_purpose(purpose)
+        self._refuse()
+
+    def verify(self, purpose: str, data: bytes, signature: bytes) -> bool:
+        check_purpose(purpose)
+        return False  # fail closed: nothing verifies without Credential Manager
+
+    def read_marker(self, name: str) -> str | None:
+        check_marker(name)
+        self._refuse()
+
+    def write_marker(self, name: str, value: str) -> None:
+        check_marker(name, value)
         self._refuse()
 
 
